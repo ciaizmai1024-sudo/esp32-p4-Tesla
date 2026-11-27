@@ -2279,6 +2279,26 @@ static bool wifiApActivate(const String &requestedSsid, const String &requestedP
   return true;
 }
 
+// L2 DHCP helpers. Only the soft-AP DHCP server is touched; the AP itself is never
+// stopped or reconfigured here. Stopping DHCP on every AP start broke address
+// assignment on hardware, so these run only after a sustained fault is detected.
+static esp_netif_t *wifiBootStaApNetif() {
+  return esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+}
+static bool wifiBootStaDhcpStopped() {
+  esp_netif_t *n = wifiBootStaApNetif();
+  if (!n) return false;
+  esp_netif_dhcp_status_t st = ESP_NETIF_DHCP_INIT;
+  if (esp_netif_dhcps_get_status(n, &st) != ESP_OK) return false;
+  return st == ESP_NETIF_DHCP_STOPPED;
+}
+static bool wifiBootStaRestartDhcp() {
+  esp_netif_t *n = wifiBootStaApNetif();
+  if (!n) return false;
+  esp_netif_dhcps_stop(n);
+  return esp_netif_dhcps_start(n) == ESP_OK;
+}
+
 // Bridges for wifi_boot_sta.h. The STA service only needs these three facts.
 static bool wifiBootStaHostedReady() { return p4NetworkWifiStarted; }
 static bool wifiBootStaApUp() {

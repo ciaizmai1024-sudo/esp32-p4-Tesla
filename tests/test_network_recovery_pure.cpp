@@ -103,7 +103,27 @@ static void testWraparound() {
   assert(recoveryDecide(s, RECOVERY_FAULT_STA, t + 5000u, true) == RECOVERY_ACT_STA_RECONNECT);
 }
 
+// L2 DHCP: only a sustained stop with the AP up counts as a fault.
+static void testDhcpWatch() {
+  const int N = RECOVERY_DHCP_STOPPED_THRESHOLD;
+  DhcpWatch w;
+  for (int i = 0; i < N - 1; ++i) assert(!dhcpWatchFault(w, true, true));
+  assert(dhcpWatchFault(w, true, true));                  // N-th consecutive stopped sample
+  // Streak restarts after a detection: N-1 more stopped samples are still not a fault.
+  for (int i = 0; i < N - 1; ++i) assert(!dhcpWatchFault(w, true, true));
+  assert(dhcpWatchFault(w, true, true));
+  // A healthy sample resets the streak.
+  DhcpWatch h;
+  for (int i = 0; i < N - 1; ++i) assert(!dhcpWatchFault(h, true, true));
+  assert(!dhcpWatchFault(h, true, false));
+  for (int i = 0; i < N - 1; ++i) assert(!dhcpWatchFault(h, true, true));
+  // With the AP down, DHCP state is not a DHCP fault (the AP domain owns that).
+  DhcpWatch d;
+  for (int i = 0; i < 2 * N; ++i) assert(!dhcpWatchFault(d, false, true));
+}
+
 int main() {
+  testDhcpWatch();
   testDomainMapping();
   testBackoffAndCap();
   testSuccessResetsBackoff();

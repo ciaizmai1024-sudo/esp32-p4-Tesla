@@ -29,6 +29,9 @@ static bool wifiBootStaConnected = false;
 static bool wifiBootStaHostedReady();
 static bool wifiBootStaApUp();
 static bool wifiBootStaEnsureAp();
+// L2 DHCP helpers, defined in web_api.h. They touch only the DHCP server.
+static bool wifiBootStaDhcpStopped();
+static bool wifiBootStaRestartDhcp();
 
 static char wifiBootStaSsid[WIFI_CLIENT_SSID_MAX_LEN + 1] = {};
 static char wifiBootStaPassword[WIFI_CLIENT_PASS_MAX_LEN + 1] = {};
@@ -171,6 +174,7 @@ static void wifiBootStaApplyCommand(const NetCommand &cmd);  // defined in web_a
 // Uplink recovery accounting (P0-09). The STA reconnect gate stays in wifi_client_pure,
 // whose backoff already limits reconnects; this records attempts and outcomes.
 static RecoveryState wifiBootStaRecovery;
+static DhcpWatch wifiBootStaDhcpWatch;
 // Commands share one settle point; a later, shorter request must not shorten it.
 static void wifiBootStaCommandSettle(uint32_t until) {
   if ((int32_t)(until - wifiBootStaCommandNotBeforeMs) > 0) wifiBootStaCommandNotBeforeMs = until;
@@ -202,6 +206,17 @@ static void wifiBootStaService() {
   }
 
   const bool apUpLater = wifiBootStaApUp();
+  // L2 (DHCP only): the AP is up but its DHCP server stopped. Restart DHCP; the AP stays up.
+  const bool dhcpStopped = apUpNow && wifiBootStaDhcpStopped();
+  if (dhcpWatchFault(wifiBootStaDhcpWatch, apUpNow, dhcpStopped)) {
+    if (recoveryDecide(wifiBootStaRecovery, RECOVERY_FAULT_DHCP, now, true) == RECOVERY_ACT_DHCP_RESTART) {
+      recoveryRecordAttempt(wifiBootStaRecovery, RECOVERY_FAULT_DHCP, now);
+      const bool ok = wifiBootStaRestartDhcp();
+      Serial.printf("[P4-CAN WiFi] DHCP server stopped while AP is up; DHCP restart %s\n", ok ? "ok" : "failed");
+    }
+  }
+  if (apUpNow && !dhcpStopped) recoveryReportOutcome(wifiBootStaRecovery, RECOVERY_FAULT_DHCP, true, now);
+
   wifiBootStaUpdateNapt(linkUp && apUpLater, apUpLater, now);
   if (!configured) return;
   if (wifiClientSyncLinkPure(wifiBootStaPolicy, linkUp, now)) wifiBootStaDownSinceMs = now;

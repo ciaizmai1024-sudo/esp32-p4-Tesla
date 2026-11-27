@@ -116,3 +116,25 @@ static inline void recoveryReportOutcome(RecoveryState &s, RecoveryFault f, bool
 static inline void recoveryNoteSuppressed(RecoveryState &s, RecoveryAction a) {
   if (a == RECOVERY_ACT_WAIT || a == RECOVERY_ACT_BUDGET_EXHAUSTED || a == RECOVERY_ACT_UNSUPPORTED) s.suppressed++;
 }
+
+// DHCP fault detection (L2). A DHCP server that is stopped while the SoftAP is up
+// is a fault only after `threshold` consecutive observations. A freshly started AP
+// may not have its DHCP server running yet, so a single sample is not enough.
+static constexpr uint8_t RECOVERY_DHCP_STOPPED_THRESHOLD = 6;  // 6 x 500 ms service ticks
+
+struct DhcpWatch {
+  uint8_t stoppedStreak = 0;
+};
+
+// Returns true exactly once per detected fault; the streak restarts afterwards.
+static inline bool dhcpWatchFault(DhcpWatch &w, bool apUp, bool dhcpStopped,
+                                  uint8_t threshold = RECOVERY_DHCP_STOPPED_THRESHOLD) {
+  if (!apUp || !dhcpStopped) {
+    w.stoppedStreak = 0;
+    return false;
+  }
+  if (w.stoppedStreak < 255) w.stoppedStreak++;
+  if (w.stoppedStreak < threshold) return false;
+  w.stoppedStreak = 0;
+  return true;
+}

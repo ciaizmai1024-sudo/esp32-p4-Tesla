@@ -81,6 +81,10 @@ static bool wifiBootStaEnsureAp() {
 #include "wifi_boot_sta.h"
 
 static std::vector<uint8_t> g_applied;
+static bool g_dhcpStopped = false;
+static int g_dhcpRestarts = 0;
+static bool wifiBootStaDhcpStopped() { return g_dhcpStopped; }
+static bool wifiBootStaRestartDhcp() { g_dhcpRestarts++; g_dhcpStopped = false; return true; }
 static void wifiBootStaApplyCommand(const NetCommand &cmd) { g_applied.push_back(cmd.type); }
 
 // ---- helpers ----------------------------------------------------------------
@@ -346,7 +350,27 @@ static void testUplinkRecoveryAccounting() {
   assert(wifiBootStaRecovery.failures[RECOVERY_FAULT_STA] == 0);
 }
 
+// L2: a stopped DHCP server with the AP up is restarted; the AP itself is not.
+static void testDhcpStopRestartsDhcpNotAp() {
+  resetAll(false);  // AP-only configuration
+  wifiBootStaRecovery = RecoveryState();
+  wifiBootStaDhcpWatch = DhcpWatch();
+  g_dhcpStopped = false;
+  g_dhcpRestarts = 0;
+  assert(wifiBootStaEnsureAp());
+  g_apStarts.clear();
+  g_dhcpStopped = true;
+  runUntil(g_now + 500 * (RECOVERY_DHCP_STOPPED_THRESHOLD + 2));
+  assert(g_dhcpRestarts == 1 && !g_dhcpStopped);
+  assert(g_apStarts.empty() && g_apUp);
+  // The test build has STA credentials, so the uplink also made attempts; count DHCP once.
+  assert(wifiBootStaRecovery.totalActions == g_begins.size() + 1);
+  runUntil(g_now + 1000);
+  assert(wifiBootStaRecovery.failures[RECOVERY_FAULT_DHCP] == 0);
+}
+
 int main() {
+  testDhcpStopRestartsDhcpNotAp();
   testUplinkRecoveryAccounting();
   testSettleKeepsLatestDeadline();
   testQueuedCommandsApplyInOrderAfterSettle();
