@@ -1,5 +1,6 @@
 #pragma once
 #include "wifi_client_pure.h"
+#include "napt_state_pure.h"
 // Optional STA uplink with AP fallback. Runtime credentials are stored in the
 // `wificlient` NVS namespace. A git-ignored wifi_boot_credentials.h remains a
 // one-time/default fallback for existing builds; settings saved from the web UI
@@ -139,18 +140,16 @@ static bool wifiBootStaRequestJoin() {
   return true;
 }
 
-static bool wifiBootStaNaptOn = false;
-static uint32_t wifiBootStaNaptRetryMs = 0;
-static void wifiBootStaUpdateNapt(bool want, uint32_t now) {
-  if (want == wifiBootStaNaptOn) return;
-  if ((uint32_t)(now - wifiBootStaNaptRetryMs) < WIFI_BOOT_STA_AP_RETRY_MS) return;
-  if (!WiFi.AP.enableNAPT(want)) {
-    wifiBootStaNaptRetryMs = now;
-    Serial.printf("[P4-CAN WiFi] NAPT %s failed; retrying\n", want ? "enable" : "disable");
-    return;
-  }
-  wifiBootStaNaptOn = want;
-  Serial.printf("[P4-CAN WiFi] NAPT %s\n", want ? "on" : "off");
+static NaptPureState wifiBootStaNapt;
+// NAT follows the SoftAP interface lifetime (see napt_state_pure.h). A failed
+// call keeps the previous state and retries after the AP retry gap.
+static void wifiBootStaUpdateNapt(bool want, bool apUp, uint32_t now) {
+  naptPureObserveAp(wifiBootStaNapt, apUp);
+  if (!naptPureShouldApply(wifiBootStaNapt, want, now, WIFI_BOOT_STA_AP_RETRY_MS)) return;
+  const bool ok = WiFi.AP.enableNAPT(want);
+  naptPureOnResult(wifiBootStaNapt, want, ok, now);
+  if (ok) Serial.printf("[P4-CAN WiFi] NAPT %s\n", want ? "on" : "off");
+  else Serial.printf("[P4-CAN WiFi] NAPT %s failed; retrying\n", want ? "enable" : "disable");
 }
 
 static void wifiBootStaService() {
@@ -172,7 +171,8 @@ static void wifiBootStaService() {
     if (wifiBootStaEnsureAp()) wifiBootStaApFallbackStarted = true;
   }
 
-  wifiBootStaUpdateNapt(linkUp && wifiBootStaApUp(), now);
+  const bool apUpLater = wifiBootStaApUp();
+  wifiBootStaUpdateNapt(linkUp && apUpLater, apUpLater, now);
   if (!configured) return;
   if (wifiClientSyncLinkPure(wifiBootStaPolicy, linkUp, now)) wifiBootStaDownSinceMs = now;
   if (linkUp) return;

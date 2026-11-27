@@ -2360,6 +2360,9 @@ static String wifiApStatusJson() {
   jw.u32("staFailures", (uint32_t)wifiBootStaPolicy.failures);
   jw.boolean("apFallback", wifiBootStaApFallbackStarted);
   jw.boolean("staRadioReserved", p4NetworkStaOwnsRadio());
+  jw.string("naptState", naptPureStateText(naptPureState(wifiBootStaNapt, wifiBootStaConnected)));
+  jw.u32("naptFailures", wifiBootStaNapt.failures);
+  jw.u32("naptAttempts", wifiBootStaNapt.attempts);
   jw.u32("apStopEvents", __atomic_load_n(&p4NetworkApStopEvents, __ATOMIC_RELAXED));
   jw.u32("apClientDisconnectEvents", __atomic_load_n(&p4NetworkApClientDisconnectEvents, __ATOMIC_RELAXED));
   jw.u32("staDisconnectEvents", __atomic_load_n(&p4NetworkStaDisconnectEvents, __ATOMIC_RELAXED));
@@ -2449,7 +2452,7 @@ static void httpWifiStaApply() {
   if (!enabled) {
     WiFi.disconnect(false);
     WiFi.AP.enableNAPT(false);
-    wifiBootStaNaptOn = false;
+    naptPureForceOff(wifiBootStaNapt);
     WiFi.mode(WIFI_AP);
     if (!wifiBootStaApUp()) wifiBootStaEnsureAp();
     // A saved Bluetooth Master setting may have been suppressed at boot while

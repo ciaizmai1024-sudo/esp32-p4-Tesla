@@ -74,6 +74,7 @@ static bool wifiBootStaEnsureAp() {
   if (g_apFail) return false;
   g_mode = WIFI_AP_STA;
   g_apUp = true;
+  g_napt = false;  // a new SoftAP interface starts without NAT
   return true;
 }
 
@@ -97,8 +98,7 @@ static void resetAll(bool hotspotOn) {
   wifiBootStaDownSinceMs = 0;
   wifiBootStaApRetryMs = 0;
   wifiBootStaApFallbackStarted = false;
-  wifiBootStaNaptOn = false;
-  wifiBootStaNaptRetryMs = 0;
+  wifiBootStaNapt = NaptPureState();
   g_napt = false;
 }
 
@@ -277,7 +277,23 @@ static void testRequestJoinIsNonBlocking() {
   assert(g_begins.size() == 1);
 }
 
+// P0-05: NAT is lost with the SoftAP interface and must be re-applied.
+static void testApRestartReappliesNat() {
+  resetAll(true);
+  assert(bootJoin());
+  runUntil(6000);
+  assert(g_apUp && g_napt);
+  g_apUp = false;   // SoftAP interface lost (NAT goes with it)
+  g_napt = false;
+  runUntil(7000);
+  assert(!wifiBootStaNapt.on);
+  runUntil(20000);  // AP retry gate reopens the AP; the new interface gets NAT again
+  assert(g_apUp && g_napt && wifiBootStaNapt.on);
+  assert(wifiBootStaNapt.apEpoch >= 3);
+}
+
 int main() {
+  testApRestartReappliesNat();
   testRequestJoinIsNonBlocking();
   testBootJoinSucceeds();
   testRuntimeDropAndApFallback();
