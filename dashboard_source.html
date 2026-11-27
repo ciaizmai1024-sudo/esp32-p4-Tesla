@@ -1204,6 +1204,8 @@ body.p4-2027 #preheatRaw .listkey{overflow-wrap:anywhere}
 
 <script>
 const $=id=>document.getElementById(id);let nagCfg=null,otaUploading=false,otaUiPhase='idle',lastOk=0,downloadInProgress=false,downloadStartedAt=0,downloadManaged=false,downloadProgress=null,lastBlink=null,lastNag=null,lastSum=null,lastSys=null,lastDas=null,lastS3=null,currentPage="home";let s3xyEnabled=false,universalBootReady=false,settingsLiteValid=false;
+let connFailStreak=0,connPendingGets=0,connPendingSince=0,pollBackoff=1,pollBusy={};
+let CONN_SLOW_MS=2500,CONN_LOST_MS=4200,POLL_STALE_MS=6000,DASHBOARD_READ_TIMEOUT_MS=6000;
 const DASHBOARD_POLL_OPTIONS=[250,500,1000];function loadDashboardPollMs(){try{const v=Number(localStorage.getItem('p4canDashboardPollMs'));return DASHBOARD_POLL_OPTIONS.includes(v)?v:500}catch(e){return 500}}let dashboardPollMs=loadDashboardPollMs();
 const researchLabelDirty={A:false,B:false,C:false,D:false};const researchLabelSaving=new Set();const humanPeakEdit={dirty:false,saving:false,epoch:0};const humanStopEdit={saving:false,epoch:0};
 let activeDiagSection='',diagSelectionGeneration=0;
@@ -1239,9 +1241,14 @@ function setupSettingsPanels(){
 async function dashboardFetch(url,options){
  const owner=options?.method?.toUpperCase()==='POST'?document.querySelector('.panel.show')||document.querySelector('.page.active'):null;
  const state=owner?.querySelector('.settingsSaveState');if(state){if(!owner._saveCount)owner._saveFailed=false;owner._saveCount=(owner._saveCount||0)+1;state.textContent='Saving…'}
- try{const response=await window.fetch(url,options);if(state&&!response.ok){owner._saveFailed=true;state.textContent='Save failed · retry'}return response}
- catch(error){if(state){owner._saveFailed=true;state.textContent='Save not confirmed · reconnect and check'}throw error}
- finally{if(state){owner._saveCount--;if(!owner._saveCount&&!owner._saveFailed)state.textContent='Saved'}}
+ // Reads are bounded: a stalled GET becomes a timeout the indicator can act on, not a silent hang.
+ const isRead=!options?.method||options.method.toUpperCase()==='GET';
+ let timer=0,opts=options;
+ if(isRead){connPendingGets++;if(connPendingGets===1)connPendingSince=Date.now();
+   if(!options?.signal){const ctl=new AbortController();timer=setTimeout(()=>ctl.abort(),DASHBOARD_READ_TIMEOUT_MS);opts={...(options||{}),signal:ctl.signal}}}
+ try{const response=await window.fetch(url,opts);if(state&&!response.ok){owner._saveFailed=true;state.textContent='Save failed · retry'}return response}
+ catch(error){if(isRead)connFailStreak++;if(state){owner._saveFailed=true;state.textContent='Save not confirmed · reconnect and check'}throw error}
+ finally{clearTimeout(timer);if(isRead)connPendingGets=Math.max(0,connPendingGets-1);if(state){owner._saveCount--;if(!owner._saveCount&&!owner._saveFailed)state.textContent='Saved'}}
 }
 function tuHidePanel(p,dir){if(!p.classList.contains('show'))return;if(p.id==='panelDiag')setDiagSection('');p.classList.remove('show');p.dataset.nav=dir;p.classList.add('closing');const done=()=>{p.classList.remove('closing');delete p.dataset.nav};p.addEventListener('animationend',done,{once:true});setTimeout(done,300)}
 function tuHideAllPanels(dir){document.querySelectorAll('.panel.show').forEach(p=>tuHidePanel(p,dir))}
@@ -1254,8 +1261,10 @@ function closePanels(dir='back'){const shown=document.querySelector('.panel.show
 function panelBack(btn){const p=btn.closest('.panel');const target=p?.dataset.runtimeBack||p?.dataset.backTarget||'';if(target)openPanel(target,'','back');else closePanels('back')}
 document.querySelectorAll('[data-panel]').forEach(r=>r.onclick=()=>openPanel(r.dataset.panel));document.querySelectorAll('.backbtn').forEach(b=>b.onclick=()=>panelBack(b));
 $('nagAdvancedOpen').onclick=()=>{const card=$('nagAdvancedCard');const expanded=card.classList.toggle('tuUiHidden')===false;$('nagAdvancedOpen').setAttribute('aria-expanded',String(expanded));if(expanded)card.scrollIntoView({behavior:'smooth',block:'nearest'});};
-function setConn(good){document.querySelectorAll('[data-conn]').forEach(e=>{if(otaUiPhase==='uploading'){e.textContent='Updating…';e.className='live busy';return}if(otaUiPhase==='rebooting'){e.textContent='Rebooting…';e.className='live busy';return}if(otaUiPhase==='reconnecting'){e.textContent='Reconnecting…';e.className='live busy';return}if(downloadInProgress){e.textContent=downloadProgress===null?'Downloading…':`Downloading… ${downloadProgress}%`;e.className='live busy';return}e.textContent=good?'Connected':'Disconnected';e.className='live'+(good?' ok':'')})}
-function ok(){lastOk=Date.now();setConn(true)}setInterval(()=>{if(otaUiPhase!=='idle'){setConn(true);return}if(downloadInProgress){setConn(true);return}if(Date.now()-lastOk>4200)setConn(false)},700);
+function setConnState(st){document.querySelectorAll('[data-conn]').forEach(e=>{if(otaUiPhase==='uploading'){e.textContent='Updating…';e.className='live busy';return}if(otaUiPhase==='rebooting'){e.textContent='Rebooting…';e.className='live busy';return}if(otaUiPhase==='reconnecting'){e.textContent='Reconnecting…';e.className='live busy';return}if(downloadInProgress){e.textContent=downloadProgress===null?'Downloading…':`Downloading… ${downloadProgress}%`;e.className='live busy';return}e.textContent=connLabel(st);e.className=connClass(st)})}
+function setConn(good){setConnState(good?'connected':'unreachable')}
+function ok(){lastOk=Date.now();connFailStreak=0;setConnState('connected')}
+setInterval(()=>{if(otaUiPhase!=='idle'||downloadInProgress){setConn(true);return}const st=connStateFor(Date.now(),lastOk,connFailStreak,connPendingGets,connPendingSince);pollBackoff=st==='slow'?2:st==='unreachable'?4:1;setConnState(st)},700);
 async function downloadFile(url,name,label){return managedDownload(url,name,false)}
 function setDownloadProgress(value){downloadProgress=value===null?null:Math.max(0,Math.min(100,Math.round(Number(value)||0)));setConn(true)}
 function researchCsvIsDataRow(line){return !!line&&line[0]!=='#'&&!line.startsWith('segment_id,')}
@@ -1351,7 +1360,7 @@ let reconnectWatchSeq=0,wifiDirty=false,wifiStaDirty=false,blinkTimingDirty=fals
 function showReconnectScreen(title,sub,phase='rebooting'){const t=$('profileRebootTitle'),m=$('profileRebootSub'),w=$('profileRebootScreen');if(t)t.textContent=title||'Reconnecting to P4-CAN';if(m)m.textContent=sub||'Waiting for the dashboard access point…';if(w)w.classList.add('show');otaUiPhase=phase;setConn(true)}
 function forceHomeTop(){showPage('home');window.scrollTo({top:0,behavior:'auto'});requestAnimationFrame(()=>window.scrollTo(0,0));setTimeout(()=>window.scrollTo(0,0),80)}
 async function reconnectProbe(){const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),1100);try{const r=await dashboardFetch('/api/profile/status?probe='+Date.now(),{cache:'no-store',signal:ctl.signal});return r.ok}catch(e){return false}finally{clearTimeout(timer)}}
-async function waitForP4CanReconnect(opts={}){const seq=++reconnectWatchSeq,start=Date.now(),minWait=Number(opts.minWaitMs)||2200;showReconnectScreen(opts.title||'Reconnecting to P4-CAN',opts.sub||'If Wi-Fi Auto-Join is disabled, reconnect to the P4-CAN access point manually.\nThis page will resume automatically.',opts.phase||'rebooting');for(;;){if(seq!==reconnectWatchSeq)return;await new Promise(r=>setTimeout(r,900));const up=await reconnectProbe();if(!up){setConn(false);continue}if(Date.now()-start<minWait)continue;if('scrollRestoration' in history)history.scrollRestoration='manual';location.replace('/?resume='+Date.now()+(opts.otaSuccess?'&ota=1':''));return}}
+async function waitForP4CanReconnect(opts={}){const seq=++reconnectWatchSeq,start=Date.now(),minWait=Number(opts.minWaitMs)||2200;showReconnectScreen(opts.title||'Reconnecting to P4-CAN',opts.sub||'If Wi-Fi Auto-Join is disabled, reconnect to the P4-CAN access point manually.\nThis page will resume automatically.',opts.phase||'rebooting');for(;;){if(seq!==reconnectWatchSeq)return;await new Promise(r=>setTimeout(r,900));const up=await reconnectProbe();if(!up){setConnState('reconnecting');continue}if(Date.now()-start<minWait)continue;if('scrollRestoration' in history)history.scrollRestoration='manual';location.replace('/?resume='+Date.now()+(opts.otaSuccess?'&ota=1':''));return}}
 window.waitForP4CanReconnect=waitForP4CanReconnect;
 async function fetchWifi(force=false){try{const w=await jget('/api/wifi/status');$('wirelessWifiState').textContent='ON · '+w.ssid;$('wifiStatusSub').textContent=(w.ip||'192.168.4.1')+' · dashboard AP';$('wirelessDesc').textContent='Bluetooth, S3XY Auto Connect · Wi-Fi '+w.ssid;if($('wifiPasswordHint'))$('wifiPasswordHint').textContent=(w.passwordIsDefault?'DEFAULT PASSWORD · CHANGE RECOMMENDED. ':'')+'Wi-Fi settings are saved in NVS and preserved by Reset Feature Settings. Applying a change restarts only the access point, not CAN, BLE or the MCU.';if(force||!wifiDirty){$('wifiSsid').value=w.ssid||'';$('wifiPassword').value='';wifiDirty=false;$('wifiApply').textContent='Apply Wi-Fi Settings'}if(force||!wifiStaDirty){$('wifiStaEnable').checked=!!w.staEnabled;$('wifiStaSsid').value=w.staSsid||'';$('wifiStaPassword').value='';wifiStaDirty=false;$('wifiStaApply').textContent='Apply STA Settings'}const staText=!w.staEnabled?'STA disabled':w.staConnected?('Connected · '+(w.staIp||'')+(Number.isFinite(w.staRssi)?' · '+w.staRssi+' dBm':'')):('Enabled · '+(w.staState||'connecting'));$('wifiStaState').textContent=staText}catch(e){}}
 function utf8Bytes(v){return new TextEncoder().encode(v).length}
@@ -2394,7 +2403,27 @@ setInterval(()=>{
 if($('countryOverrideMode'))$('countryOverrideMode').onchange=()=>updateCountryOverrideMode('countryMode');if($('countryMapMode'))$('countryMapMode').onchange=()=>updateCountryOverrideMode('mapMode');
 const pollLast={driverMonitoringRecovery:0,isaSuppressionRecovery:0,nag:0,blink:0,sum:0,sys:0,s3:0,ulc:0,autoLc:0,country:0,r79:0,humanLab:0,pedalMap:0,driverMon:0,summonHeartbeat:0,homeSnap:0,labSnap:0,settingsSnap:0,heartbeat:0};
 function activePanelId(){return document.querySelector('.panel.show')?.id||''}
-function pollDue(k,ms,fn,now,force=false){if(force||now-(pollLast[k]||0)>=ms){pollLast[k]=now;fn()}}
+/*POLL-PURE-BEGIN*/
+function connLabel(st){return {connected:'Connected',slow:'Slow response',unreachable:'Unreachable',reconnecting:'Reconnecting…',unknown:'Unknown'}[st]||'Unknown'}
+function connClass(st){return st==='connected'?'live ok':st==='slow'?'live busy':'live'}
+function connStateFor(now,last,failStreak,pendingGets,pendingSince){
+ const sinceOk=now-last;
+ if(sinceOk<=CONN_SLOW_MS)return 'connected';
+ if(sinceOk<=CONN_LOST_MS)return pendingGets>0&&now-pendingSince>CONN_SLOW_MS?'slow':'connected';
+ if(failStreak>=2)return 'unreachable';
+ if(pendingGets>0)return 'slow';
+ return 'unknown';
+}
+function pollDue(k,ms,fn,now,force=false){
+ const busySince=pollBusy[k];
+ if(busySince!==undefined&&now-busySince<POLL_STALE_MS)return;  // never stack requests on one key
+ if(force||now-(pollLast[k]||0)>=ms*pollBackoff){
+  pollLast[k]=now;
+  const r=fn();
+  if(r&&typeof r.then==='function'){pollBusy[k]=now;const done=()=>{if(pollBusy[k]===now)delete pollBusy[k]};r.then(done,done)}
+ }
+}
+/*POLL-PURE-END*/
 function pollTick(force=false){
  if(otaUploading||downloadInProgress||document.hidden)return;
  const now=Date.now(),p=activePanelId();

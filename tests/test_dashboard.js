@@ -67,12 +67,13 @@ Promise.resolve().then(()=>{
  const calls=[],detail={id:'panelR79'},pollContext={
   document:{hidden:false,querySelector:()=>null},
   currentPage:'settings',otaUploading:false,downloadInProgress:false,settingsLiteValid:true,
-  dashboardPollMs:500,pollLast:{},Date,activeDiagSection:'',window:{__refreshFeatures:()=>calls.push('refreshFeatures')},
+  dashboardPollMs:500,pollLast:{},pollBusy:{},pollBackoff:1,POLL_STALE_MS:6000,Date,activeDiagSection:'',window:{__refreshFeatures:()=>calls.push('refreshFeatures')},
   activeDiagBody:()=>pollContext.activeDiagSection?{dataset:{diagSection:pollContext.activeDiagSection}}:null,
  };
  for(const name of ['fetchNag','fetchBlink','fetchSum','fetchR79','fetchR79ApControl','fetchSys','fetchS3','fetchContinuousAp','fetchVisionControlLab','fetchCountryOverrideLab','fetchNagHumanLab','fetchPedalMap','fetchLab','fetchResearchCapture','fetchSettingsSnapshot','fetchHeartbeat','fetchDriverMonitoringControl','fetchIsaSuppressionControl','fetchHomeSnapshot','fetchPreheat'])pollContext[name]=()=>{calls.push(name)};
  vm.createContext(pollContext);
  vm.runInContext(main.slice(main.indexOf('function activePanelId'),main.indexOf('function forcePoll')),pollContext);
+ vm.runInContext(main.slice(main.indexOf('/*POLL-PURE-BEGIN*/'),main.indexOf('/*POLL-PURE-END*/')),pollContext);
  pollContext.pollTick(true);
  assert(!calls.some(name=>['fetchNag','fetchBlink','fetchSum','fetchR79','fetchSys','fetchS3'].includes(name)),'Settings root must not poll hidden detail content');
  assert(calls.includes('fetchDriverMonitoringControl')&&calls.includes('fetchIsaSuppressionControl')&&calls.includes('refreshFeatures'),'Visible inline Settings controls refresh their saved state');
@@ -191,13 +192,14 @@ Promise.resolve().then(()=>{
   $:id=>own.get(id)||null,window:{},Blob,AbortController,TextDecoder,alert(){},Date:{now:()=>clockNow},
   document:{hidden:false,querySelector:()=>({id:'panelDiag'}),querySelectorAll:selector=>selector==='[data-conn]'?indicators:selector==='[data-can-role="2"]'?[role]:[]},
   currentPage:'settings',otaUploading:false,otaUiPhase:'idle',downloadInProgress:false,downloadManaged:false,downloadProgress:null,downloadStartedAt:0,lastOk:clockNow,
-  pollLast:{},activeDiagBody:()=>({dataset:{diagSection:'recovery'}}),fetchSys:()=>polls++,
+  pollLast:{},pollBusy:{},pollBackoff:1,connFailStreak:0,connPendingGets:0,connPendingSince:0,CONN_SLOW_MS:2500,CONN_LOST_MS:4200,POLL_STALE_MS:6000,DASHBOARD_READ_TIMEOUT_MS:6000,activeDiagBody:()=>({dataset:{diagSection:'recovery'}}),fetchSys:()=>polls++,
   dashboardFetch:(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject})),
   saveDownloadedBlob:(blob,name)=>saved.push({blob,name}),setInterval:fn=>{watchdog=fn},setTimeout:(fn,ms)=>{if(!ms)fn();return 1},clearTimeout(){},
  };
  vm.createContext(ctx);
  vm.runInContext(main.slice(main.indexOf('function physicalCanRole'),main.indexOf('function diagValue')),ctx);
  vm.runInContext(main.slice(main.indexOf('function setConn'),main.indexOf('function fmtUptime')),ctx);
+ vm.runInContext(main.slice(main.indexOf('/*POLL-PURE-BEGIN*/'),main.indexOf('/*POLL-PURE-END*/')),ctx);
  ctx.saveDownloadedBlob=(blob,name)=>saved.push({blob,name});
  vm.runInContext(main.slice(main.indexOf('function activePanelId'),main.indexOf('setupSettingsPanels();')),ctx);
  for(const id of ['diagCanATxCsv','diagCanBTxCsv','diagCanErrorsJson']){
