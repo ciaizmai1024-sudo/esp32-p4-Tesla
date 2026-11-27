@@ -107,6 +107,11 @@ Check your ESP32-P4 chip revision and build with correct settings: **V1.X or V3.
 </p>
 
 
+## Firmware update and CAN research capture
+
+- **Over-the-air update:** open Settings > Firmware Update in the dashboard and upload a `*.OTA.*.bin` file. The board reboots after a successful flash. OTA rewrites only the application partition; NVS settings are kept. Bootloader, partition table and the C6 coprocessor firmware are not changed. Upload only while the vehicle is parked.
+- **Continuous CAN capture (RX only):** open Settings > CAN Research Capture, choose CAPTURE MODE "CONTINUOUS", pick a duration (10–120 s, default 60 s) and press Start continuous. Download the CSV after the run. Switch the mode back to RAW TRANSITION to use the A–D markers.
+
 ## ☕ Support the Project
 
 <p align="left">
