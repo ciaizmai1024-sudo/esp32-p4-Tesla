@@ -1,0 +1,78 @@
+name: Build OTA Firmware
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ota-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-zh-cn:
+    name: Chinese OTA (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: postv3
+            revision: REV3.X
+          - variant: prev3
+            revision: REV1.X
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+        with:
+          version: latest
+
+      - name: Cache Arduino ESP32 core
+        uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino-esp32-3.3.12-${{ runner.os }}
+
+      - name: Install ESP32 Arduino core 3.3.12
+        shell: bash
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12
+
+      - name: Restore persistent sketch build cache
+        uses: actions/cache@v4
+        with:
+          path: p4live/build
+          key: p4live-${{ runner.os }}-${{ matrix.variant }}-${{ github.sha }}
+          restore-keys: |
+            p4live-${{ runner.os }}-${{ matrix.variant }}-
+
+      - name: Build default Chinese OTA
+        run: python3 tools/build_p4.py ota --variant "${{ matrix.variant }}"
+
+      - name: Verify OTA output
+        shell: bash
+        run: |
+          ota="p4live/out/P4-CAN-Universal-v3.35.3.zh-CN.OTA.${{ matrix.revision }}.bin"
+          test -s "$ota"
+          sha256sum "$ota" | tee "$ota.sha256"
+
+      - name: Upload OTA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: P4-CAN-Universal-v3.35.3.zh-CN.OTA.${{ matrix.revision }}
+          path: |
+            p4live/out/P4-CAN-Universal-v3.35.3.zh-CN.OTA.${{ matrix.revision }}.bin
+            p4live/out/P4-CAN-Universal-v3.35.3.zh-CN.OTA.${{ matrix.revision }}.bin.sha256
+          if-no-files-found: error
+          retention-days: 30

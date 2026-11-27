@@ -1,5 +1,7 @@
 # P4-CAN Universal Unlock v3.35.3
 
+[![Build OTA Firmware](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml/badge.svg)](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml)
+
 The ultimate solution for accessing all features using an ESP32-P4/C6 board + 3 × SN65HVD230 CAN transceivers.
 
 DOESN'T WORK CORRECTLY BEFORE 2026.20 Update
@@ -85,6 +87,8 @@ python3 tools/build_p4.py ota
 ```
 
 The OTA command builds the Chinese dashboard by default. Add `--english` for an English OTA. The helper stages the sketch at `p4live/src/P4-CAN-Universal-v3.35.3/`, keeps the reusable Arduino build cache in `p4live/build/`, and exports the named OTA to `p4live/out/`. `p4live/src/` and `p4live/build/` are git-ignored; local commit protection prevents accidental submission of visible `p4live/out/` artifacts. Use `--clean` only when a full rebuild is required.
+
+GitHub Actions automatically builds Chinese `REV3.X` and `REV1.X` OTA files for pushes and pull requests to `main`. Download the binaries and SHA-256 files from the workflow run's **Artifacts** section. The workflow can also be started manually with **Run workflow**.
 
 Use Arduino-ESP32 3.3.12 with the following settings:
 
