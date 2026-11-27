@@ -1,5 +1,10 @@
 # P4-CAN Universal v3.35.3 — Unreleased (AP DNS allowlist)
 
+- Add runtime STA uplink settings under Settings > Wireless: enable/disable the external Wi-Fi connection, enter SSID/password, save credentials in the `wificlient` NVS namespace, connect immediately, reconnect with backoff, and enable NAPT when connected. Existing compile-time credentials remain a fallback until settings are saved.
+- Stabilize the shared ESP32-C6 radio: an enabled STA/NAPT uplink reserves the radio for Wi-Fi and rejects S3XY Bluetooth enable requests instead of allowing BLE scans to remove the SoftAP. AP-only builds retain BLE with scan duty reduced from 80% to 10% and longer reconnect backoff.
+- Add a real SoftAP health check (mode plus AP address), clear stale AP admission state, and restart an AP that disappears on the five-second retry gate. Do not falsely publish AP/BLE readiness when an AP+STA start fails. Report `staRadioReserved` in `/api/wifi/status`.
+- Retry DNS responder task creation if FreeRTOS task allocation fails instead of permanently recording it as started.
+
 - Add a DNS allowlist for AP clients on port 53. Only names that match the list resolve through the STA uplink; others get NXDOMAIN. Default list: 14 navigation domains (Tesla and Baidu map hosts). A connectivity-test button adds www.tesla.cn, tesla.cn, www.tesla.com, tesla.com and connman.vn.cloud.tesla.cn. Rules are editable in Settings > Internet Allowlist (rules are validated: names need two labels; `*.example.com` covers subdomains only) and are stored in NVS. DHCP hands out the AP address as DNS so lookups reach the filter.
 - The AP stays up while the STA uplink is connected (AP+STA); NAPT is enabled on the AP only while the STA is up.
 - Hotfix: the soft-AP DHCP server is no longer stopped and reconfigured on each AP start (this broke client address assignment on hardware). Clients that use the allowlist set their DNS to 192.168.4.1 manually. Add GET /api/dns/diag for AP/DHCP/responder status without serial access.
@@ -10,8 +15,8 @@
 - Add the RAW_CONTINUOUS CAN Research Capture mode. It records every RX frame from the three physical buses for a fixed run of 10–120 s (default 60 s) and stops at the time limit, when the archive is full, or on user stop. The recorder is RX only and never transmits. Dashboard: Settings > CAN Research Capture > CAPTURE MODE "CONTINUOUS", then Start continuous / Stop. API: POST /api/researchcapture/continuous/start?seconds=N and /continuous/stop; status adds continuousActive, continuousRemainingMs, continuousSeconds and continuousLastStop. CSV rows use phase CONTINUOUS.
 - Enlarge the RAW archive to 1,048,576 entries (16 MiB PSRAM, from 163,840). Admission planning uses 4000 frames/s; the earlier 1000 frames/s estimate admitted runs that filled the archive in under 60 s.
 - Keep the continuous-capture policy in can_research_capture_continuous_pure.h with host tests in tests/test_research_continuous_pure.cpp. can_research_capture.h includes it directly.
-- Wi-Fi client (STA): at boot the device joins the configured hotspot from the git-ignored wifi_boot_credentials.h and falls back to the AP. After a join, a link drop is retried with 5/15/60 s backoff (wifi_client_pure.h) and the AP starts if the link stays down for 30 s. The AP stays up once started. /api/wifi/status reports staConfigured, staSsid, staState, staConnected, staIp, staRssi, staFailures and apFallback.
-- Known limits: a 120 s run can produce a CSV of tens of MB. An ID filter for battery frames is planned. Hotspot credentials are compiled into the firmware binary, so changing them needs a rebuild. The hotspot channel is shared with the AP. Wi-Fi/AP switching is only verified in host tests; check it on the bench before relying on it in the car.
+- Wi-Fi client (STA): at boot the device joins the enabled hotspot saved in NVS (or the legacy git-ignored compile-time fallback) and falls back to the AP. After a join, a link drop is retried with 5/15/60 s backoff and the AP starts if the link stays down for 30 s. `/api/wifi/status` reports STA connection and radio-reservation state.
+- Known limits: a 120 s run can produce a CSV of tens of MB. An ID filter for battery frames is planned. The hotspot channel is shared with the AP. Wi-Fi/AP switching requires bench and vehicle validation.
 
 # P4-CAN Universal v3.35.3 — 2026-11-19
 

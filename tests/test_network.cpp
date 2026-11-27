@@ -35,6 +35,7 @@ struct FakeWiFi {
 static void reset(){
  calls.clear();pinsOk=modeOk=addressOk=apOk=true;
  p4NetworkPinsReady=p4NetworkWifiStarted=p4NetworkApStarted=false;
+ p4NetworkStaRadioReserved=false;
  p4NetworkPhase=P4_NET_NOT_STARTED;
 }
 int main(){
@@ -42,6 +43,10 @@ int main(){
  assert(p4NetworkStartAp("saved-network","saved-password"));
  const std::vector<std::string> sequence={"boot-input","pins","mode","host-version","c6-version","address","ap"};
  assert(calls==sequence&&p4NetworkAllowsBle());assert(!strcmp(p4NetworkPhaseName(),"READY"));
+ p4NetworkReserveStaRadio(true);assert(p4NetworkStaOwnsRadio()&&!p4NetworkAllowsBle());
+ p4NetworkReserveStaRadio(false);assert(p4NetworkAllowsBle());
+ p4NetworkMarkApDown();assert(!p4NetworkAllowsBle());
+ p4NetworkApStarted=true;
  calls.clear();assert(p4NetworkStartAp("saved-network","saved-password"));
  assert(calls==std::vector<std::string>({"address","ap"})); // No Hosted restart on settings changes.
  reset();pinsOk=false;assert(!p4NetworkPrepare());assert(!p4NetworkStartAp("saved-network","saved-password"));

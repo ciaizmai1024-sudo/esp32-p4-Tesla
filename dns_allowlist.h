@@ -33,6 +33,7 @@ static uint32_t gDnsAllowUpstreamFail = 0;
 static DnsAllowRecent gDnsAllowRecent[DNS_ALLOW_RECENT_CAPACITY] = {};
 static uint8_t gDnsAllowRecentCount = 0;
 static bool gDnsAllowTaskStarted = false;
+static TaskHandle_t gDnsAllowTaskHandle = nullptr;
 
 static void dnsAllowLockInit() {
   if (!gDnsAllowMutex) gDnsAllowMutex = xSemaphoreCreateMutex();
@@ -187,8 +188,11 @@ static void dnsAllowTask(void *) {
 static void dnsAllowStart() {
   dnsAllowLockInit();
   if (gDnsAllowTaskStarted) return;
-  gDnsAllowTaskStarted = true;
-  xTaskCreatePinnedToCore(dnsAllowTask, "dnsAllow", 8192, nullptr, 1, nullptr, 0);
+  const BaseType_t created = xTaskCreatePinnedToCore(
+      dnsAllowTask, "dnsAllow", 8192, nullptr, 1, &gDnsAllowTaskHandle, 0);
+  gDnsAllowTaskStarted = created == pdPASS;
+  if (!gDnsAllowTaskStarted)
+    Serial.println("[P4-CAN DNS] responder task creation failed; next AP start will retry");
 }
 
 // DHCP is deliberately NOT touched here. Stopping and reconfiguring the soft-AP DHCP

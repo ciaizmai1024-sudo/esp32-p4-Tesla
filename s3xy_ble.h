@@ -46,9 +46,9 @@ static constexpr uint8_t  S3XY_LOG_DATA_MAX = 20;
 static constexpr uint8_t  S3XY_PEER_ID_MAX = 20;
 
 static constexpr uint32_t S3XY_AUTO_BOOT_DELAY_MS = 1500;
-static constexpr uint32_t S3XY_AUTO_RETRY_SHORT_MS = 5000;
-static constexpr uint32_t S3XY_AUTO_RETRY_LONG_MS = 15000;
-static constexpr uint32_t S3XY_AUTO_DISCONNECT_RETRY_MS = 1200;
+static constexpr uint32_t S3XY_AUTO_RETRY_SHORT_MS = 10000;
+static constexpr uint32_t S3XY_AUTO_RETRY_LONG_MS = 30000;
+static constexpr uint32_t S3XY_AUTO_DISCONNECT_RETRY_MS = 3000;
 static constexpr uint32_t S3XY_DISCONNECT_SETTLE_MS = 120;
 static constexpr uint32_t S3XY_GATT_SETTLE_MS = 80;
 static constexpr uint32_t S3XY_BLE_OPERATION_GAP_MS = 250;
@@ -1626,8 +1626,11 @@ static bool s3xyMapperInit() {
   }
   scan->setAdvertisedDeviceCallbacks(&s3xyAdvertisedCallbacks);
   scan->setActiveScan(true);
-  scan->setInterval(100);
-  scan->setWindow(80);
+  // The C6 radio is shared with the SoftAP. The previous 80/100 scan window
+  // occupied roughly 80% of BLE scan time and caused AP loss on hardware.
+  // Keep discovery available in AP-only mode while limiting scan duty to 10%.
+  scan->setInterval(160);
+  scan->setWindow(16);
 
   // s3xyBleInitialized is set by the caller immediately after this returns.
   // Temporarily make the bond query legal so boot diagnostics reflect the real store.
@@ -3369,7 +3372,10 @@ static String s3xyStatsToJson() {
   j.reserve(3072);
 #endif
   JsonWriterArduino jw(j);
-  jw.boolean("bluetoothEnabled", bluetoothEnabled);
+  const bool radioBlockedBySta = p4NetworkStaOwnsRadio();
+  jw.boolean("bluetoothEnabled", bluetoothEnabled && !radioBlockedBySta);
+  jw.boolean("bluetoothConfigured", bluetoothEnabled);
+  jw.boolean("radioBlockedBySta", radioBlockedBySta);
   jw.boolean("bleInitialized", bleInitialized);
   jw.boolean("cryptoSelfTestChecked", cryptoChecked);
   jw.boolean("cryptoSelfTestOk", cryptoReady);

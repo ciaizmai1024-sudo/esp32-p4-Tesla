@@ -10,9 +10,32 @@ enum P4NetworkPhase : uint8_t {
 static bool p4NetworkPinsReady = false;
 static bool p4NetworkWifiStarted = false;
 static bool p4NetworkApStarted = false;
+// ESP32-C6 has one 2.4 GHz radio. AP+STA already requires time sharing and
+// channel following; admitting the scan-heavy S3XY BLE runtime at the same
+// time has caused SoftAP loss on hardware. Reserve the radio while STA uplink
+// support is configured and fail closed for BLE.
+static bool p4NetworkStaRadioReserved = false;
 static P4NetworkPhase p4NetworkPhase = P4_NET_NOT_STARTED;
 static uint32_t p4NetworkHostVersion[3] = {};
 static uint32_t p4NetworkSlaveVersion[3] = {};
+static volatile uint32_t p4NetworkApStopEvents = 0;
+static volatile uint32_t p4NetworkApClientDisconnectEvents = 0;
+static volatile uint32_t p4NetworkStaDisconnectEvents = 0;
+#ifdef ARDUINO
+static bool p4NetworkWifiEventRegistered = false;
+
+
+static void p4NetworkWifiEvent(arduino_event_id_t event, arduino_event_info_t) {
+  if (event == ARDUINO_EVENT_WIFI_AP_STOP) {
+    __atomic_add_fetch(&p4NetworkApStopEvents, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&p4NetworkApStarted, false, __ATOMIC_RELEASE);
+  } else if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) {
+    __atomic_add_fetch(&p4NetworkApClientDisconnectEvents, 1u, __ATOMIC_RELAXED);
+  } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    __atomic_add_fetch(&p4NetworkStaDisconnectEvents, 1u, __ATOMIC_RELAXED);
+  }
+}
+#endif
 
 static const char *p4NetworkPhaseName() {
   switch (p4NetworkPhase) {
@@ -39,6 +62,12 @@ static bool p4NetworkBeginWifi() {
   if (!p4NetworkPinsReady) { p4NetworkPhase = P4_NET_PINS_FAILED; return false; }
   if (p4NetworkWifiStarted) return true;
   // Do not disconnect(true)/switch WiFi off: that tears down ESP-Hosted.
+#ifdef ARDUINO
+  if (!p4NetworkWifiEventRegistered) {
+    WiFi.onEvent(p4NetworkWifiEvent);
+    p4NetworkWifiEventRegistered = true;
+  }
+#endif
   if (!WiFi.mode(WIFI_AP)) { p4NetworkPhase = P4_NET_WIFI_FAILED; return false; }
   p4NetworkWifiStarted = true;
   hostedGetHostVersion(&p4NetworkHostVersion[0], &p4NetworkHostVersion[1], &p4NetworkHostVersion[2]);
@@ -60,6 +89,19 @@ static bool p4NetworkStartAp(const char *ssid, const char *password) {
   return true;
 }
 
+static void p4NetworkReserveStaRadio(bool reserved) {
+  __atomic_store_n(&p4NetworkStaRadioReserved, reserved, __ATOMIC_RELEASE);
+}
+
+static bool p4NetworkStaOwnsRadio() {
+  return __atomic_load_n(&p4NetworkStaRadioReserved, __ATOMIC_ACQUIRE);
+}
+
+static void p4NetworkMarkApDown() {
+  __atomic_store_n(&p4NetworkApStarted, false, __ATOMIC_RELEASE);
+}
+
 static bool p4NetworkAllowsBle() {
-  return __atomic_load_n(&p4NetworkApStarted, __ATOMIC_ACQUIRE);
+  return __atomic_load_n(&p4NetworkApStarted, __ATOMIC_ACQUIRE) &&
+         !p4NetworkStaOwnsRadio();
 }

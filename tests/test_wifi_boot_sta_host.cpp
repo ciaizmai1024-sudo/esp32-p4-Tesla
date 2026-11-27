@@ -144,6 +144,20 @@ static void testApStaWithNat() {
   assert(g_apUp);   // the AP stays up through the drop
 }
 
+// Once an AP has been observed, unexpected interface loss is retried on the
+// five-second AP gate rather than waiting through the initial 30-second grace.
+static void testUnexpectedApLossRestarts() {
+  resetAll(true);
+  assert(wifiBootStaTryConnect());
+  runUntil(6000);
+  assert(g_apUp && wifiBootStaApFallbackStarted && g_apStarts.size() == 1);
+  g_apUp = false;
+  runUntil(9500);
+  assert(!g_apUp && g_apStarts.size() == 1);
+  runUntil(10000);
+  assert(g_apUp && g_apStarts.size() == 2 && g_apStarts[1] == 10000u);
+}
+
 // Boot join ok, then hotspot off: backoff reconnects, AP after 30 s, STA recovers.
 static void testRuntimeDropAndApFallback() {
   resetAll(true);
@@ -237,6 +251,7 @@ static void testHostedNotReadyIsInert() {
 int main() {
   testBootJoinSucceeds();
   testRuntimeDropAndApFallback();
+  testUnexpectedApLossRestarts();
   testApStaWithNat();
   testBootFailureKeepsSingleAp();
   testApStartRetryGate();

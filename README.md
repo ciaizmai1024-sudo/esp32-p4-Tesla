@@ -78,6 +78,14 @@ Hardware links:
 
 ## Build
 
+For a local incremental build, run:
+
+```bash
+python3 tools/build_p4.py ota
+```
+
+The OTA command builds the Chinese dashboard by default. Add `--english` for an English OTA. The helper stages the sketch at `p4live/src/P4-CAN-Universal-v3.35.3/`, keeps the reusable Arduino build cache in `p4live/build/`, and exports the named OTA to `p4live/out/`. `p4live/src/` and `p4live/build/` are git-ignored; local commit protection prevents accidental submission of visible `p4live/out/` artifacts. Use `--clean` only when a full rebuild is required.
+
 Use Arduino-ESP32 3.3.12 with the following settings:
 
 - Board: `ESP32P4 Dev Module`

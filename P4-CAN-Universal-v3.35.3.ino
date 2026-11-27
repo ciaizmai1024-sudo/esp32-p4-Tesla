@@ -325,7 +325,7 @@ void setup() {
   // S3XY BLE task runs independently on core 0. If Bluetooth Master is OFF it
   // never initializes BLEDevice at all. If ON, the mapper remains lazy with no
   // saved target and auto-initializes for saved targets or explicit commands.
-  if (s3xyBluetoothEnabled) {
+  if (s3xyBluetoothEnabled && !p4NetworkStaOwnsRadio()) {
     BaseType_t retS3xy = xTaskCreatePinnedToCore(s3xyMapperTask, "s3xyMap", 8192, nullptr, 1, &s3xyTaskHandle, 0);
     if (retS3xy != pdPASS) {
       P4CAN_SERIAL_PRINTF("S3XY mapper task creation failed: %d\n", retS3xy);
@@ -333,7 +333,9 @@ void setup() {
     }
   } else {
     s3xyTaskHandle = nullptr;
-    P4CAN_SERIAL_PRINTLN("S3XY: OFF · BLE task not started");
+    P4CAN_SERIAL_PRINTLN(p4NetworkStaOwnsRadio()
+        ? "S3XY: BLOCKED · STA/NAPT owns shared C6 radio"
+        : "S3XY: OFF · BLE task not started");
   }
 
   P4CAN_SERIAL_PRINTLN("BOOT OK");

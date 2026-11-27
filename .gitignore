@@ -1,2 +1,4 @@
 wifi_boot_credentials.h
+p4live/src/
+p4live/build/
 .DS_Store

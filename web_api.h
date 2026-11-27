@@ -2272,7 +2272,16 @@ static bool wifiApActivate(const String &requestedSsid, const String &requestedP
 
 // Bridges for wifi_boot_sta.h. The STA service only needs these three facts.
 static bool wifiBootStaHostedReady() { return p4NetworkWifiStarted; }
-static bool wifiBootStaApUp() { return p4NetworkPhase == P4_NET_READY; }
+static bool wifiBootStaApUp() {
+  const bool modeHasAp = (WiFi.getMode() & WIFI_MODE_AP) != 0;
+  const bool hasAddress = WiFi.softAPIP() != IPAddress(0, 0, 0, 0);
+  const bool up = p4NetworkPhase == P4_NET_READY && modeHasAp && hasAddress;
+  if (!up && __atomic_load_n(&p4NetworkApStarted, __ATOMIC_ACQUIRE)) {
+    p4NetworkMarkApDown();
+    Serial.println("[P4-CAN WiFi] AP health check failed; scheduling restart");
+  }
+  return up;
+}
 
 // Switches to AP+STA (keeps the STA retrying) and starts the AP with the saved config.
 static bool wifiBootStaEnsureAp() {
@@ -2285,7 +2294,13 @@ static bool wifiBootStaEnsureAp() {
 // Called from setup before the web/BLE/USB writer tasks are launched. These
 // boot messages therefore cannot interleave with the USB CAN capture protocol.
 static void wifiApBootStart() {
+  // AP+STA and S3XY BLE share the C6 radio. Field testing shows that active BLE
+  // scanning can remove the SoftAP, so an image with a configured STA uplink
+  // reserves the radio for Wi-Fi. AP-only images may still use BLE.
+  p4NetworkReserveStaRadio(wifiBootStaConfigured());
   Serial.println("[P4-CAN WiFi] Starting ESP-Hosted C6...");
+  if (p4NetworkStaOwnsRadio())
+    Serial.println("[P4-CAN WiFi] STA configured; S3XY BLE disabled to protect SoftAP stability");
   bool ready = p4NetworkBeginWifi();
   if (ready) {
     Serial.printf("[P4-CAN WiFi] Hosted host %lu.%lu.%lu / C6 %lu.%lu.%lu\n",
@@ -2299,8 +2314,8 @@ static void wifiApBootStart() {
         Serial.printf("[P4-CAN WiFi] AP %s / http://192.168.4.1 (AP+STA)\n", wifiApActiveSsid.c_str());
       else
         Serial.println("[P4-CAN WiFi] AP start deferred to STA service retry");
-      // Admission gate for BLE; the web task sees wifiBootStaConnected and skips its AP loop.
-      __atomic_store_n(&p4NetworkApStarted, true, __ATOMIC_RELEASE);
+      // p4NetworkStartAp opens the BLE admission gate only after a real AP
+      // start. Never publish a false success when the AP start was deferred.
       return;
     }
     // STA not found or failed: fall back to the AP exactly as before.
@@ -2334,13 +2349,19 @@ static String wifiApStatusJson() {
   jw.string("networkState", p4NetworkPhaseName());
   jw.boolean("hostedWifiStarted", p4NetworkWifiStarted);
   jw.boolean("staConfigured", wifiBootStaConfigured());
-  jw.string("staSsid", wifiApJsonEscape(String(WIFI_BOOT_STA_SSID)));
+  jw.boolean("staHasCredentials", wifiBootStaHasCredentials());
+  jw.boolean("staEnabled", wifiBootStaEnabled);
+  jw.string("staSsid", wifiApJsonEscape(String(wifiBootStaSsid)));
   jw.string("staState", wifiBootStaStateName());
   jw.boolean("staConnected", WiFi.status() == WL_CONNECTED);
   jw.string("staIp", WiFi.localIP().toString());
   if (WiFi.status() == WL_CONNECTED) jw.i32("staRssi", (int32_t)WiFi.RSSI());
   jw.u32("staFailures", (uint32_t)wifiBootStaPolicy.failures);
   jw.boolean("apFallback", wifiBootStaApFallbackStarted);
+  jw.boolean("staRadioReserved", p4NetworkStaOwnsRadio());
+  jw.u32("apStopEvents", __atomic_load_n(&p4NetworkApStopEvents, __ATOMIC_RELAXED));
+  jw.u32("apClientDisconnectEvents", __atomic_load_n(&p4NetworkApClientDisconnectEvents, __ATOMIC_RELAXED));
+  jw.u32("staDisconnectEvents", __atomic_load_n(&p4NetworkStaDisconnectEvents, __ATOMIC_RELAXED));
   jw.boolean("bleStartupAllowed", p4NetworkAllowsBle());
   jw.finish();
   return j;
@@ -2391,6 +2412,61 @@ static void httpWifiApply() {
                 ok ? "OK" : "FAILED", wifiApActiveSsid.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
+static void httpWifiStaApply() {
+  if (!server.hasArg("enabled") || !server.hasArg("ssid")) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing enabled or ssid\"}");
+    return;
+  }
+  const bool enabled = server.arg("enabled").toInt() != 0;
+  const String ssid = server.arg("ssid");
+  String password = server.hasArg("password") ? server.arg("password") : String();
+  wifiBootStaLoadConfig();
+  if (password.length() == 0 && wifiBootStaHasCredentials()) password = wifiBootStaPassword;
+  if (!wifiClientSsidValidPure(ssid.c_str(), ssid.length())) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"STA SSID must be 1-32 bytes without control characters\"}");
+    return;
+  }
+  if (!wifiClientPasswordValidPure(password.c_str(), password.length())) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"STA password must be empty or 8-63 bytes\"}");
+    return;
+  }
+  if (enabled && !p4NetworkStaOwnsRadio() &&
+      (s3xyBluetoothMasterIsEnabled() || s3xyMapperTaskIsRunning() || s3xyBleInitialized)) {
+    server.send(409, "application/json", "{\"ok\":false,\"error\":\"Turn off Bluetooth Master before enabling the STA uplink\"}");
+    return;
+  }
+  if (!wifiBootStaStoreConfig(ssid.c_str(), password.c_str(), enabled)) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"STA settings NVS write failed\"}");
+    return;
+  }
+
+  p4NetworkReserveStaRadio(enabled);
+  server.sendHeader("Connection", "close");
+  server.send(200, "application/json", wifiApStatusJson());
+  delay(150);
+
+  if (!enabled) {
+    WiFi.disconnect(false);
+    WiFi.AP.enableNAPT(false);
+    wifiBootStaNaptOn = false;
+    WiFi.mode(WIFI_AP);
+    if (!wifiBootStaApUp()) wifiBootStaEnsureAp();
+    // A saved Bluetooth Master setting may have been suppressed at boot while
+    // STA owned the radio. Resume it only after STA/NAPT has been disabled.
+    if (s3xyBluetoothMasterIsEnabled() && !s3xyTaskHandle) {
+      const BaseType_t ret = xTaskCreatePinnedToCore(
+          s3xyMapperTask, "s3xyMap", 8192, nullptr, 1, &s3xyTaskHandle, 0);
+      if (ret == pdPASS) s3xyRuntimeRearmAutoReconnect();
+      else s3xyTaskHandle = nullptr;
+    }
+    return;
+  }
+
+  WiFi.mode(WIFI_AP_STA);
+  if (wifiClientBeginAttemptPure(wifiBootStaPolicy, millis(), true))
+    wifiBootStaBeginJoin(millis());
+}
+
 // ─── S3XY BLE multi-device HTTP ──────────────────────────────
 static void httpS3xyStats() {
   server.send(200, "application/json", s3xyStatsToJson());
@@ -2410,6 +2486,11 @@ static bool httpS3xyRequireBluetooth() {
 }
 
 static void httpS3xyBluetoothEnable() {
+  if (p4NetworkStaOwnsRadio()) {
+    server.send(409, "application/json",
+                "{\"ok\":false,\"error\":\"Bluetooth unavailable while STA/NAPT uplink is configured; rebuild without wifi_boot_credentials.h to use BLE\"}");
+    return;
+  }
   if (!p4CanGpioValid) {
     server.send(409, "application/json", "{\"ok\":false,\"error\":\"Repair CAN GPIO and reboot before enabling Bluetooth\"}");
     return;
@@ -4089,7 +4170,7 @@ static void httpCanGpioSet() {
 // End CAN GPIO configuration.
 
 static bool resetFirmwareSettingsPreserveProfileAndBle() {
-  // Deliberately preserve v3profile, wifiap, s3xy and s3xyreg. p4meta is internal
+  // Deliberately preserve v3profile, wifiap, wificlient, s3xy and s3xyreg. p4meta is internal
   // schema metadata and is also preserved so a settings reset cannot replay
   // old migrations.
   static const char *const clearNamespaces[] = {
@@ -6718,6 +6799,7 @@ static void webTask(void *arg) {
   server.on("/api/system/can-gpio", HTTP_POST, httpCanGpioSet);
   server.on("/api/wifi/status", HTTP_GET, httpWifiStatus);
   server.on("/api/wifi/apply", HTTP_POST, httpWifiApply);
+  server.on("/api/wifi/sta/apply", HTTP_POST, httpWifiStaApply);
   server.on("/api/ota/status", HTTP_GET, httpOtaStatus);
   server.on("/api/dns/allowlist", HTTP_GET, httpDnsAllowlistGet);
   server.on("/api/dns/allowlist", HTTP_POST, httpDnsAllowlistSet);
