@@ -2,6 +2,7 @@
 
 - Add a DNS allowlist for AP clients on port 53. Only names that match the list resolve through the STA uplink; others get NXDOMAIN. Default list: 14 navigation domains (Tesla and Baidu map hosts). A connectivity-test button adds www.tesla.cn, tesla.cn, www.tesla.com, tesla.com and connman.vn.cloud.tesla.cn. Rules are editable in Settings > Internet Allowlist (rules are validated: names need two labels; `*.example.com` covers subdomains only) and are stored in NVS. DHCP hands out the AP address as DNS so lookups reach the filter.
 - The AP stays up while the STA uplink is connected (AP+STA); NAPT is enabled on the AP only while the STA is up.
+- Hotfix: the soft-AP DHCP server is no longer stopped and reconfigured on each AP start (this broke client address assignment on hardware). Clients that use the allowlist set their DNS to 192.168.4.1 manually. Add GET /api/dns/diag for AP/DHCP/responder status without serial access.
 - Known limit: enforcement is DNS-only. Direct IP connections and DoH are not blocked, and the car may still reach hosts it knows by IP. Verify on hardware before relying on it.
 
 # P4-CAN Universal v3.35.3 — Unreleased (CAN Research Capture)
