@@ -19,6 +19,8 @@
 // Existing 0x3F8 VH overlay attempts are observable metadata;
 // this module never transmits or replays CAN.
 
+#include "can_research_capture_continuous_pure.h"
+
 static constexpr uint32_t RESEARCH_CAPTURE_PRE_DEFAULT_MS = 2000;
 static constexpr uint32_t RESEARCH_CAPTURE_POST_DEFAULT_MS = 5000;
 static constexpr uint32_t RESEARCH_CAPTURE_PRE_DENSE_HORIZON_MS = 2000;
@@ -46,7 +48,7 @@ static constexpr uint32_t RESEARCH_CAPTURE_ULC_CONFIRM_PRE_MS = 3000;
 static constexpr uint32_t RESEARCH_CAPTURE_ULC_CONFIRM_POST_MS = 7000;
 static constexpr uint32_t RESEARCH_CAPTURE_AUTO_LANE_FRESH_MS = 1000;
 static constexpr uint32_t RESEARCH_CAPTURE_AUTO_PERSIST_MS = 300;
-static constexpr uint32_t RESEARCH_CAPTURE_RAW_ARCHIVE_CAPACITY = 163840;
+static constexpr uint32_t RESEARCH_CAPTURE_RAW_ARCHIVE_CAPACITY = 1048576;  // 16 MiB PSRAM
 static constexpr uint32_t RESEARCH_CAPTURE_RAW_PRE_CAPACITY = 32768;
 static constexpr uint8_t  RESEARCH_CAPTURE_RAW_MAX_SEGMENTS = 8;
 
@@ -54,7 +56,8 @@ enum ResearchCaptureMode : uint8_t {
   RESEARCH_CAPTURE_MODE_SNAPSHOT = 0,
   RESEARCH_CAPTURE_MODE_RAW_TRANSITION = 1,
   RESEARCH_CAPTURE_MODE_RAW_AUTO_ALC = 2,
-  RESEARCH_CAPTURE_MODE_ULC_CONFIRM = 3
+  RESEARCH_CAPTURE_MODE_ULC_CONFIRM = 3,
+  RESEARCH_CAPTURE_MODE_RAW_CONTINUOUS = 4
 };
 
 static constexpr uint8_t RESEARCH_CAPTURE_LABEL_A = 0;
@@ -129,7 +132,9 @@ static constexpr size_t RESEARCH_CAPTURE_KNOWN_BYTES = sizeof(uint16_t) * RESEAR
 // running controller, where PSRAM fragmentation could reject RAW mode and
 // silently leave the dashboard in SNAPSHOT. RAW uses only the capacity it
 // needs inside these fixed blocks.
-static constexpr size_t RESEARCH_CAPTURE_FIXED_MAIN_BYTES = RESEARCH_CAPTURE_SNAPSHOT_MAIN_BYTES;
+static constexpr size_t RESEARCH_CAPTURE_FIXED_MAIN_BYTES =
+    RESEARCH_CAPTURE_SNAPSHOT_MAIN_BYTES > RESEARCH_CAPTURE_RAW_MAIN_BYTES
+        ? RESEARCH_CAPTURE_SNAPSHOT_MAIN_BYTES : RESEARCH_CAPTURE_RAW_MAIN_BYTES;
 static constexpr size_t RESEARCH_CAPTURE_FIXED_AUX_BYTES = RESEARCH_CAPTURE_SNAPSHOT_AUX_BYTES;
 static_assert(RESEARCH_CAPTURE_RAW_MAIN_BYTES <= RESEARCH_CAPTURE_FIXED_MAIN_BYTES,
               "RAW archive exceeds fixed capture main block");
@@ -163,6 +168,8 @@ struct ResearchCaptureSegmentMeta {
   uint32_t rawFrameCount;
   uint16_t rawEventCount;
   uint8_t labelSlot;
+  // 1 for a RAW_CONTINUOUS run: CSV phase CONTINUOUS instead of PRE/TRIGGER/POST.
+  uint8_t continuous;
   // Trigger-time summary for AUTO A/B research segments. 0xFF means unavailable/manual.
   uint8_t triggerAlcFrom;
   uint8_t triggerAlcTo;
@@ -216,6 +223,12 @@ static volatile uint32_t researchCapturePostWindowMs = RESEARCH_CAPTURE_POST_DEF
 static volatile uint8_t researchCaptureMode = RESEARCH_CAPTURE_MODE_SNAPSHOT;
 static volatile bool researchCaptureConfigUpdating = false;
 static volatile bool researchCaptureExporting = false;
+// Continuous RAW run (RAW_CONTINUOUS). Policy lives in can_research_capture_continuous_pure.h;
+// these fields are only read or written under researchCaptureMux.
+static ResearchContinuousState researchCaptureContinuous = {false, 0, 0};
+static bool researchCaptureContinuousUserStop = false;
+static uint8_t researchCaptureContinuousLastStop = RESEARCH_CONTINUOUS_RUNNING;
+static uint8_t researchCaptureContinuousSeconds = 0;
 // A synchronous SNAPSHOT transaction releases the mux every 16 rows. The
 // owner token prevents a reset/new transaction from being resumed by old work.
 static bool researchCaptureSnapshotBusy = false;
@@ -281,7 +294,8 @@ static uint8_t researchCaptureTx3f8Data[8] = {};
 static inline bool researchCaptureModeIsRaw(uint8_t mode) {
   return mode == RESEARCH_CAPTURE_MODE_RAW_TRANSITION ||
          mode == RESEARCH_CAPTURE_MODE_RAW_AUTO_ALC ||
-         mode == RESEARCH_CAPTURE_MODE_ULC_CONFIRM;
+         mode == RESEARCH_CAPTURE_MODE_ULC_CONFIRM ||
+         mode == RESEARCH_CAPTURE_MODE_RAW_CONTINUOUS;
 }
 
 static inline uint32_t researchCaptureRawManualPreMsForMode(uint8_t mode) {
@@ -295,6 +309,7 @@ static inline uint32_t researchCaptureRawPostMsForMode(uint8_t mode) {
 }
 
 static const char *researchCaptureModeName(uint8_t mode) {
+  if (mode == RESEARCH_CAPTURE_MODE_RAW_CONTINUOUS) return "RAW_CONTINUOUS";
   if (mode == RESEARCH_CAPTURE_MODE_ULC_CONFIRM) return "ULC_CONFIRM";
   if (mode == RESEARCH_CAPTURE_MODE_RAW_AUTO_ALC) return "RAW_AUTO_ALC";
   if (mode == RESEARCH_CAPTURE_MODE_RAW_TRANSITION) return "RAW_TRANSITION";
@@ -396,7 +411,8 @@ static void researchCaptureLoadConfig() {
   }
   if (!researchCapturePreWindowSupported(preMs)) preMs = RESEARCH_CAPTURE_PRE_DEFAULT_MS;
   if (!researchCapturePostWindowSupported(postMs)) postMs = RESEARCH_CAPTURE_POST_DEFAULT_MS;
-  if (mode != RESEARCH_CAPTURE_MODE_SNAPSHOT && mode != RESEARCH_CAPTURE_MODE_RAW_TRANSITION)
+  if (mode != RESEARCH_CAPTURE_MODE_SNAPSHOT && mode != RESEARCH_CAPTURE_MODE_RAW_TRANSITION &&
+      mode != RESEARCH_CAPTURE_MODE_RAW_CONTINUOUS)
     mode = RESEARCH_CAPTURE_MODE_SNAPSHOT;
   researchCapturePreWindowMs = preMs;
   researchCapturePostWindowMs = postMs;
@@ -449,7 +465,8 @@ static void researchCaptureReleaseModeBuffers();
 static bool researchCaptureEnsureBuffer();
 
 static bool researchCaptureSetMode(uint8_t mode) {
-  if (mode != RESEARCH_CAPTURE_MODE_SNAPSHOT && mode != RESEARCH_CAPTURE_MODE_RAW_TRANSITION) return false;
+  if (mode != RESEARCH_CAPTURE_MODE_SNAPSHOT && mode != RESEARCH_CAPTURE_MODE_RAW_TRANSITION &&
+      mode != RESEARCH_CAPTURE_MODE_RAW_CONTINUOUS) return false;
   uint8_t oldMode;
   portENTER_CRITICAL(&researchCaptureMux);
   if (researchCaptureState == RESEARCH_CAPTURE_CAPTURING || researchCaptureSnapshotBusy || researchCaptureRawCopyPendingLocked() || researchCaptureConfigUpdating || researchCaptureExporting) {
@@ -1086,6 +1103,8 @@ static void researchCaptureRawObserveLocked(uint8_t bus, uint16_t id, uint8_t dl
 static bool researchCaptureRawRequestAtLocked(uint8_t labelSlot, uint32_t triggerNow,
                                                    uint32_t captureNow, uint32_t preWindowMs) {
   if (researchCaptureExporting || researchCaptureRawCopyPendingLocked() || researchCaptureState != RESEARCH_CAPTURE_READY || researchCaptureRawTriggered) return false;
+  // RAW_CONTINUOUS owns the archive for its whole run; manual A-D markers are refused.
+  if (researchCaptureMode == RESEARCH_CAPTURE_MODE_RAW_CONTINUOUS) return false;
   if (labelSlot >= RESEARCH_CAPTURE_LABEL_SLOTS) return false;
   if (researchCaptureSegment >= RESEARCH_CAPTURE_RAW_MAX_SEGMENTS ||
       researchCaptureRawArchiveCount >= RESEARCH_CAPTURE_RAW_ARCHIVE_CAPACITY) {
@@ -1140,6 +1159,87 @@ static bool researchCaptureRawRequestLocked(uint8_t labelSlot, uint32_t triggerN
   return researchCaptureRawRequestAtLocked(labelSlot, triggerNow, triggerNow, preWindowMs);
 }
 
+// RAW_CONTINUOUS: one segment whose frames go straight to the archive until the
+// duration, archive capacity or a user stop ends it. No PRE copy is planned, so
+// the existing RAW observe path appends every frame while CAPTURING + triggered.
+static bool researchCaptureContinuousStart(uint32_t seconds, const char **errOut) {
+  if (!researchContinuousDurationValidPure(seconds)) {
+    if (errOut) *errOut = "duration must be 10-120 seconds";
+    return false;
+  }
+  const char *err = nullptr;
+  bool ok = false;
+  portENTER_CRITICAL(&researchCaptureMux);
+  const uint32_t now = (uint32_t)millis();
+  if (researchCaptureMode != RESEARCH_CAPTURE_MODE_RAW_CONTINUOUS) {
+    err = "mode must be RAW_CONTINUOUS";
+  } else if (researchCaptureContinuous.active) {
+    err = "continuous capture already running";
+  } else if (researchCaptureExporting || researchCaptureConfigUpdating || researchCaptureSnapshotBusy ||
+             researchCaptureRawCopyPendingLocked() || researchCaptureRawTriggered ||
+             researchCaptureState != RESEARCH_CAPTURE_READY) {
+    err = "capture not ready";
+  } else if (researchCaptureSegment >= RESEARCH_CAPTURE_RAW_MAX_SEGMENTS ||
+             researchCaptureRawArchiveCount >= RESEARCH_CAPTURE_RAW_ARCHIVE_CAPACITY) {
+    researchCaptureState = RESEARCH_CAPTURE_FULL;
+    err = "capture archive full";
+  } else if (!researchContinuousStartPure(researchCaptureContinuous, now, seconds,
+                                          RESEARCH_CAPTURE_RAW_ARCHIVE_CAPACITY)) {
+    err = "archive cannot hold requested duration";
+  } else {
+    researchCaptureSegment++;
+    ResearchCaptureSegmentMeta &meta = researchCaptureSegments[researchCaptureSegment - 1U];
+    memset(&meta, 0, sizeof(meta));
+    meta.triggerAlcFrom = 0xFF;
+    meta.triggerAlcTo = 0xFF;
+    meta.triggerLeftLaneExists = 0xFF;
+    meta.triggerLeftLineUsage = 0xFF;
+    meta.triggerRightLaneExists = 0xFF;
+    meta.triggerDasState = 0xFF;
+    meta.triggerRoadClass = 0xFF;
+    meta.triggerGpsRoadMatch = 0xFF;
+    meta.triggerNavRouteActive = 0xFF;
+    meta.triggerControlledAccess = 0xFF;
+    meta.triggerLeftOffRamp = 0xFF;
+    meta.triggerRightOffRamp = 0xFF;
+    meta.triggerRoadAgeMs = 0xFFFFFFFFUL;
+    meta.triggerMs = now;
+    meta.rawStartIndex = researchCaptureRawArchiveCount;
+    meta.rawEventCount = 1;
+    meta.labelSlot = RESEARCH_CAPTURE_LABEL_NONE;
+    meta.continuous = 1;
+    strncpy(meta.label, "CONTINUOUS", RESEARCH_CAPTURE_LABEL_BYTES - 1);
+    meta.label[RESEARCH_CAPTURE_LABEL_BYTES - 1] = '\0';
+
+    researchCaptureCurrentLabelSlot = RESEARCH_CAPTURE_LABEL_NONE;
+    researchCaptureLastLabelSlot = RESEARCH_CAPTURE_LABEL_NONE;
+    researchCaptureStartMs = now;
+    researchCaptureRawTriggerMs = now;
+    researchCaptureRawPostDeadlineMs = now + seconds * 1000U;
+    researchCaptureRawLabelSlot = RESEARCH_CAPTURE_LABEL_NONE;
+    researchCaptureRawTriggered = true;
+    researchCaptureState = RESEARCH_CAPTURE_CAPTURING;
+    researchCaptureContinuousUserStop = false;
+    researchCaptureContinuousLastStop = RESEARCH_CONTINUOUS_RUNNING;
+    researchCaptureContinuousSeconds = (uint8_t)seconds;
+    ok = true;
+  }
+  portEXIT_CRITICAL(&researchCaptureMux);
+  if (!ok && errOut) *errOut = err;
+  return ok;
+}
+
+static bool researchCaptureContinuousStop() {
+  bool ok = false;
+  portENTER_CRITICAL(&researchCaptureMux);
+  if (researchCaptureContinuous.active && researchCaptureState == RESEARCH_CAPTURE_CAPTURING) {
+    researchCaptureContinuousUserStop = true;
+    ok = true;
+  }
+  portEXIT_CRITICAL(&researchCaptureMux);
+  return ok;
+}
+
 static void researchCaptureTick(uint32_t now) {
   if (!researchCaptureEntries || !researchCaptureLatest || !researchCapturePreStates || !researchCaptureKnownIndices) return;
   portENTER_CRITICAL(&researchCaptureMux);
@@ -1153,6 +1253,23 @@ static void researchCaptureTick(uint32_t now) {
   }
 
   if (researchCaptureModeIsRaw(researchCaptureMode)) {
+    if (researchCaptureContinuous.active) {
+      if (researchCaptureState == RESEARCH_CAPTURE_FULL) {
+        // Archive filled by the observe path; the segment was already counted.
+        researchCaptureContinuousLastStop = RESEARCH_CONTINUOUS_STOP_ARCHIVE_FULL;
+        researchCaptureContinuous.active = false;
+        researchCaptureContinuousUserStop = false;
+      } else if (researchCaptureState == RESEARCH_CAPTURE_CAPTURING) {
+        const uint8_t stop = (uint8_t)researchContinuousStopReasonPure(
+            researchCaptureContinuous, now, researchCaptureRawArchiveCount,
+            RESEARCH_CAPTURE_RAW_ARCHIVE_CAPACITY, researchCaptureContinuousUserStop);
+        if (stop != RESEARCH_CONTINUOUS_RUNNING) {
+          researchCaptureContinuousLastStop = stop;
+          // Closing the deadline here lets the completion branch below finish the segment now.
+          researchCaptureRawPostDeadlineMs = now;
+        }
+      }
+    }
     if (researchCaptureState == RESEARCH_CAPTURE_CAPTURING &&
         (int32_t)(now - researchCaptureRawPostDeadlineMs) >= 0) {
       // Stop POST at the existing tick deadline even if the web service has
@@ -1167,6 +1284,8 @@ static void researchCaptureTick(uint32_t now) {
       researchCaptureCurrentLabelSlot = RESEARCH_CAPTURE_LABEL_NONE;
       researchCaptureStartMs = 0;
       researchCaptureRawPostDeadlineMs = 0;
+      researchCaptureContinuous.active = false;
+      researchCaptureContinuousUserStop = false;
       if (researchCaptureSegment >= RESEARCH_CAPTURE_RAW_MAX_SEGMENTS ||
           researchCaptureRawArchiveCount >= RESEARCH_CAPTURE_RAW_ARCHIVE_CAPACITY) {
         researchCaptureState = RESEARCH_CAPTURE_FULL;
@@ -1356,6 +1475,7 @@ static bool researchCaptureRequest(uint8_t labelSlot) {
   researchCaptureSegments[segment - 1].triggerRightOffRamp = 0xFF;
   researchCaptureSegments[segment - 1].triggerRoadAgeMs = 0xFFFFFFFFUL;
   researchCaptureSegments[segment - 1].labelSlot = labelSlot;
+  researchCaptureSegments[segment - 1].continuous = 0;
   strncpy(researchCaptureSegments[segment - 1].label, researchCaptureLabels[labelSlot], RESEARCH_CAPTURE_LABEL_BYTES - 1);
   researchCaptureSegments[segment - 1].label[RESEARCH_CAPTURE_LABEL_BYTES - 1] = '\0';
 
@@ -1498,6 +1618,9 @@ static void researchCaptureResetOwned(bool configOwner) {
   researchCaptureRawPostDeadlineMs = 0;
   researchCaptureRawEvicted = 0;
   researchCaptureRawTriggered = false;
+  researchCaptureContinuous = researchContinuousIdlePure();
+  researchCaptureContinuousUserStop = false;
+  researchCaptureContinuousLastStop = RESEARCH_CONTINUOUS_RUNNING;
   researchCaptureRawLabelSlot = RESEARCH_CAPTURE_LABEL_NONE;
   researchCaptureAutoPersistence = researchAlcPersistenceInitialPure();
   researchCaptureAutoLastEvent = 0;

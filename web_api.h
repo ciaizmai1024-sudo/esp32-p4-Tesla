@@ -2791,6 +2791,15 @@ static const char *researchCaptureProfileBusName(uint8_t bus) {
   return bus <= RESEARCH_CAPTURE_BUS_EXTRA ? p4CanRoleName(p4CanLogicalBus(bus)) : "UNKNOWN";
 }
 
+static const char *researchCaptureContinuousStopName(uint8_t reason) {
+  switch (reason) {
+    case RESEARCH_CONTINUOUS_STOP_DURATION: return "DURATION";
+    case RESEARCH_CONTINUOUS_STOP_ARCHIVE_FULL: return "ARCHIVE_FULL";
+    case RESEARCH_CONTINUOUS_STOP_USER: return "USER";
+    default: return "RUNNING";
+  }
+}
+
 static String researchCaptureStatsToJson() {
   const uint32_t now = (uint32_t)millis();
   uint8_t state, mode, currentSlot, lastSlot, preValid, nextPost, lastPre, lastPost, postCount;
@@ -2802,6 +2811,10 @@ static String researchCaptureStatsToJson() {
   uint8_t autoLastEvent, autoLastFrom, autoLastTo;
   bool rawTriggered;
   bool exporting;
+  bool contActive;
+  uint32_t contRemainingMs;
+  uint8_t contSeconds;
+  uint8_t contLastStop;
   bool psram;
   char labels[RESEARCH_CAPTURE_LABEL_SLOTS][RESEARCH_CAPTURE_LABEL_BYTES] = {};
   char currentLabel[RESEARCH_CAPTURE_LABEL_BYTES] = {};
@@ -2854,6 +2867,10 @@ static String researchCaptureStatsToJson() {
   autoLastTo = researchCaptureAutoLastTo;
   psram = researchCaptureUsingPsram;
   memcpy(labels, researchCaptureLabels, sizeof(labels));
+  contActive = researchCaptureContinuous.active;
+  contRemainingMs = researchContinuousRemainingMsPure(researchCaptureContinuous, (uint32_t)millis());
+  contSeconds = researchCaptureContinuousSeconds;
+  contLastStop = researchCaptureContinuousLastStop;
   if (researchCaptureLatest) {
     lane239 = researchCaptureLatest[researchCaptureStateIndex(RESEARCH_CAPTURE_BUS_PARTY, 0x239)];
     alc399 = researchCaptureLatest[researchCaptureStateIndex(RESEARCH_CAPTURE_BUS_PARTY, 0x399)];
@@ -2936,6 +2953,10 @@ static String researchCaptureStatsToJson() {
   jw.string("fullReason", fullReason);
   jw.boolean("exporting", exporting);
   jw.string("captureMode", researchCaptureModeName(mode));
+  jw.boolean("continuousActive", contActive);
+  jw.u32("continuousRemainingMs", contRemainingMs);
+  jw.u32("continuousSeconds", (uint32_t)contSeconds);
+  jw.string("continuousLastStop", researchCaptureContinuousStopName(contLastStop));
   jw.string("canAName", activeProfileCanAName());
   jw.string("canBName", activeProfileCanBName());
   jw.boolean("rawAutoAlcSupported", activeProfileIsYl());
@@ -3080,6 +3101,28 @@ static void httpResearchCaptureConfig() {
   server.send(200, "application/json", researchCaptureStatsToJson());
 }
 
+static void httpResearchCaptureContinuousStart() {
+  uint32_t seconds = RESEARCH_CONTINUOUS_DEFAULT_S;
+  if (server.hasArg("seconds")) seconds = (uint32_t)server.arg("seconds").toInt();
+  const char *err = nullptr;
+  if (researchCaptureContinuousStart(seconds, &err)) {
+    server.send(202, "application/json", researchCaptureStatsToJson());
+    return;
+  }
+  String body = "{\"ok\":false,\"error\":\"";
+  body += err ? err : "rejected";
+  body += "\"}";
+  server.send(researchContinuousDurationValidPure(seconds) ? 409 : 400, "application/json", body);
+}
+
+static void httpResearchCaptureContinuousStop() {
+  if (researchCaptureContinuousStop()) {
+    server.send(202, "application/json", researchCaptureStatsToJson());
+    return;
+  }
+  server.send(409, "application/json", "{\"ok\":false,\"error\":\"no continuous capture running\"}");
+}
+
 static void httpResearchCaptureMode() {
   if (!server.hasArg("mode")) {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"mode is required\"}");
@@ -3090,8 +3133,9 @@ static void httpResearchCaptureMode() {
   uint8_t mode = 0xFF;
   if (raw == "SNAPSHOT" || raw == "0") mode = RESEARCH_CAPTURE_MODE_SNAPSHOT;
   else if (raw == "RAW_TRANSITION" || raw == "RAW" || raw == "1") mode = RESEARCH_CAPTURE_MODE_RAW_TRANSITION;
+  else if (raw == "RAW_CONTINUOUS" || raw == "CONTINUOUS" || raw == "4") mode = RESEARCH_CAPTURE_MODE_RAW_CONTINUOUS;
   if (mode == 0xFF) {
-    server.send(400, "application/json", "{\"ok\":false,\"error\":\"mode must be SNAPSHOT or RAW_TRANSITION\"}");
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"mode must be SNAPSHOT, RAW_TRANSITION or RAW_CONTINUOUS\"}");
     return;
   }
   if (!researchCaptureSetMode(mode)) {
@@ -3322,7 +3366,8 @@ static void httpResearchCaptureCsv() {
                meta.triggerRoadAgeMs == 0xFFFFFFFFUL ? -1L : (long)meta.triggerRoadAgeMs);
       researchCaptureCsvAppend(chunk, line);
     }
-    const char *phase = e.relativeMs < 0 ? "PRE_STATE" : (e.relativeMs == 0 ? "TRIGGER_STATE" : "POST_STATE");
+    const char *phase = meta.continuous ? "CONTINUOUS"
+        : (e.relativeMs < 0 ? "PRE_STATE" : (e.relativeMs == 0 ? "TRIGGER_STATE" : "POST_STATE"));
     const char *physicalBus = researchCapturePhysicalBusName(e.bus);
     const char *busRole = researchCaptureProfileBusName(e.bus);
     const bool isTx = (e.flags & RESEARCH_CAPTURE_FLAG_TX) != 0;
@@ -6671,6 +6716,8 @@ static void webTask(void *arg) {
     server.on("/api/researchcapture/labels", HTTP_POST, httpResearchCaptureLabels);
     server.on("/api/researchcapture/config", HTTP_POST, httpResearchCaptureConfig);
     server.on("/api/researchcapture/mode", HTTP_POST, httpResearchCaptureMode);
+    server.on("/api/researchcapture/continuous/start", HTTP_POST, httpResearchCaptureContinuousStart);
+    server.on("/api/researchcapture/continuous/stop", HTTP_POST, httpResearchCaptureContinuousStop);
     server.on("/api/researchcapture/reset", HTTP_POST, httpResearchCaptureReset);
     server.on("/api/researchcapture/log.csv", HTTP_GET, httpResearchCaptureCsv);
     server.on("/api/drivermonitor/stats", HTTP_GET, httpDriverMonitorStats);
