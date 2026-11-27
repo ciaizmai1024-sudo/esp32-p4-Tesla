@@ -1,3 +1,9 @@
+# P4-CAN Universal v3.35.3 — Unreleased (AP DNS allowlist)
+
+- Add a DNS allowlist for AP clients on port 53. Only names that match the list resolve through the STA uplink; others get NXDOMAIN. Default list: 14 navigation domains (Tesla and Baidu map hosts). A connectivity-test button adds www.tesla.cn, tesla.cn, www.tesla.com, tesla.com and connman.vn.cloud.tesla.cn. Rules are editable in Settings > Internet Allowlist (rules are validated: names need two labels; `*.example.com` covers subdomains only) and are stored in NVS. DHCP hands out the AP address as DNS so lookups reach the filter.
+- The AP stays up while the STA uplink is connected (AP+STA); NAPT is enabled on the AP only while the STA is up.
+- Known limit: enforcement is DNS-only. Direct IP connections and DoH are not blocked, and the car may still reach hosts it knows by IP. Verify on hardware before relying on it.
+
 # P4-CAN Universal v3.35.3 — Unreleased (CAN Research Capture)
 
 - Add the RAW_CONTINUOUS CAN Research Capture mode. It records every RX frame from the three physical buses for a fixed run of 10–120 s (default 60 s) and stops at the time limit, when the archive is full, or on user stop. The recorder is RX only and never transmits. Dashboard: Settings > CAN Research Capture > CAPTURE MODE "CONTINUOUS", then Start continuous / Stop. API: POST /api/researchcapture/continuous/start?seconds=N and /continuous/stop; status adds continuousActive, continuousRemainingMs, continuousSeconds and continuousLastStop. CSV rows use phase CONTINUOUS.
