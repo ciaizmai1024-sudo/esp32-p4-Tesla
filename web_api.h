@@ -2371,6 +2371,63 @@ static String wifiApStatusJson() {
   return j;
 }
 
+// P0-06: consolidated network state for diagnostics. Read-only: no Wi-Fi RPC,
+// no Serial output, and no credentials. Unknown values are reported as such.
+static String networkStatusJson() {
+  String j;
+  JsonWriterArduino jw(j);
+  jw.u32("uptimeMs", (uint32_t)millis());
+  jw.string("hostedPhase", p4NetworkPhaseName());
+  jw.boolean("apGate", __atomic_load_n(&p4NetworkApStarted, __ATOMIC_ACQUIRE));
+  jw.boolean("apHealthy", p4NetworkApHealthy((WiFi.getMode() & WIFI_MODE_AP) != 0,
+                                              WiFi.softAPIP() != IPAddress(0, 0, 0, 0)));
+  jw.string("staState", wifiBootStaStateName());
+  jw.boolean("staConnected", wifiBootStaConnected);
+  jw.string("naptState", naptPureStateText(naptPureState(wifiBootStaNapt, wifiBootStaConnected)));
+  jw.u32("naptFailures", wifiBootStaNapt.failures);
+  jw.u32("apEpoch", wifiBootStaNapt.apEpoch);
+  jw.boolean("bleStartupAllowed", p4NetworkAllowsBle());
+  jw.u32("eventLatestSeq", netEventLatestSeq(netEventLog));
+  jw.u32("eventOldestSeq", netEventOldestSeq(netEventLog));
+  jw.u32("freeHeap", ESP.getFreeHeap());
+  jw.u32("minFreeHeap", ESP.getMinFreeHeap());
+  jw.u32("freePsram", ESP.getFreePsram());
+  jw.finish();
+  return j;
+}
+
+// GET /api/network/events?since=N : events with seq > N (max 64), oldest first.
+// Event text is built from fixed names and integers only, so it needs no escaping.
+static void httpNetworkEvents() {
+  const uint32_t since = server.hasArg("since") ? (uint32_t)server.arg("since").toInt() : 0u;
+  static NetEvent batch[64];
+  uint32_t missed = 0, next = 0;
+  const uint32_t n = netEventRead(netEventLog, since, batch, 64, &missed, &next);
+  String list = "[";
+  for (uint32_t i = 0; i < n; ++i) {
+    if (i) list += ',';
+    list += "{\"seq\":" + String(batch[i].seq) + ",\"ms\":" + String(batch[i].ms) +
+            ",\"type\":\"" + netEventTypeName(batch[i].type) + "\",\"arg0\":" + String(batch[i].arg0) +
+            ",\"arg1\":" + String(batch[i].arg1) + "}";
+  }
+  list += "]";
+  String j;
+  JsonWriterArduino jw(j);
+  jw.u32("latestSeq", netEventLatestSeq(netEventLog));
+  jw.u32("oldestSeq", netEventOldestSeq(netEventLog));
+  jw.u32("missed", missed);
+  jw.u32("next", next);
+  jw.raw("events", list.c_str());
+  jw.finish();
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
+static void httpNetworkStatus() {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", networkStatusJson());
+}
+
 static void httpWifiStatus() {
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", wifiApStatusJson());
@@ -6801,6 +6858,8 @@ static void webTask(void *arg) {
   server.on("/api/system/can-gpio", HTTP_GET, httpCanGpioStatus);
   server.on("/api/system/can-gpio", HTTP_POST, httpCanGpioSet);
   server.on("/api/wifi/status", HTTP_GET, httpWifiStatus);
+  server.on("/api/network/status", HTTP_GET, httpNetworkStatus);
+  server.on("/api/network/events", HTTP_GET, httpNetworkEvents);
   server.on("/api/wifi/apply", HTTP_POST, httpWifiApply);
   server.on("/api/wifi/sta/apply", HTTP_POST, httpWifiStaApply);
   server.on("/api/ota/status", HTTP_GET, httpOtaStatus);

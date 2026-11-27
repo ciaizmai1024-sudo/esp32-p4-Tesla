@@ -1,5 +1,12 @@
 #pragma once
 #include "pin_config.h"
+#include "network_events_pure.h"
+
+#ifdef ARDUINO
+#define P4_NET_NOW_MS() ((uint32_t)millis())
+#else
+#define P4_NET_NOW_MS() 0u
+#endif
 
 // The board sequence follows the supplied P4_CAN_Hosted sketch. WiFi/Hosted
 // are initialized by setup(), then owned by the web task for AP changes/retries.
@@ -25,14 +32,22 @@ static volatile uint32_t p4NetworkStaDisconnectEvents = 0;
 static bool p4NetworkWifiEventRegistered = false;
 
 
-static void p4NetworkWifiEvent(arduino_event_id_t event, arduino_event_info_t) {
+static void p4NetworkWifiEvent(arduino_event_id_t event, arduino_event_info_t info) {
+  // Keep this callback to counters and the event log: no Wi-Fi control, no Serial.
   if (event == ARDUINO_EVENT_WIFI_AP_STOP) {
     __atomic_add_fetch(&p4NetworkApStopEvents, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&p4NetworkApStarted, false, __ATOMIC_RELEASE);
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_AP_DOWN);
+  } else if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED) {
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_CLIENT_JOIN);
   } else if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) {
     __atomic_add_fetch(&p4NetworkApClientDisconnectEvents, 1u, __ATOMIC_RELAXED);
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_CLIENT_LEAVE);
   } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
     __atomic_add_fetch(&p4NetworkStaDisconnectEvents, 1u, __ATOMIC_RELAXED);
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_STA_DOWN, (int32_t)info.wifi_sta_disconnected.reason);
+  } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_STA_UP);
   }
 }
 #endif
@@ -68,7 +83,11 @@ static bool p4NetworkBeginWifi() {
     p4NetworkWifiEventRegistered = true;
   }
 #endif
-  if (!WiFi.mode(WIFI_AP)) { p4NetworkPhase = P4_NET_WIFI_FAILED; return false; }
+  if (!WiFi.mode(WIFI_AP)) {
+    p4NetworkPhase = P4_NET_WIFI_FAILED;
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_HOSTED_FAIL, (int32_t)p4NetworkPhase);
+    return false;
+  }
   p4NetworkWifiStarted = true;
   hostedGetHostVersion(&p4NetworkHostVersion[0], &p4NetworkHostVersion[1], &p4NetworkHostVersion[2]);
   hostedGetSlaveVersion(&p4NetworkSlaveVersion[0], &p4NetworkSlaveVersion[1], &p4NetworkSlaveVersion[2]);
@@ -79,13 +98,19 @@ static bool p4NetworkStartAp(const char *ssid, const char *password) {
   if (!p4NetworkBeginWifi()) return false;
   if (!WiFi.softAPConfig(IPAddress(192,168,4,1), IPAddress(192,168,4,1), IPAddress(255,255,255,0))) {
     p4NetworkPhase = P4_NET_ADDRESS_FAILED;
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_AP_FAIL, (int32_t)p4NetworkPhase);
     return false;
   }
-  if (!WiFi.softAP(ssid, password)) { p4NetworkPhase = P4_NET_AP_FAILED; return false; }
+  if (!WiFi.softAP(ssid, password)) {
+    p4NetworkPhase = P4_NET_AP_FAILED;
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_AP_FAIL, (int32_t)p4NetworkPhase);
+    return false;
+  }
   p4NetworkPhase = P4_NET_READY;
   // This admission gate only opens after the first successful AP start. Runtime
   // SSID changes reuse the active Hosted transport, including an active BLE host.
   __atomic_store_n(&p4NetworkApStarted, true, __ATOMIC_RELEASE);
+  netEventRecord(P4_NET_NOW_MS(), NET_EV_AP_UP);
   return true;
 }
 

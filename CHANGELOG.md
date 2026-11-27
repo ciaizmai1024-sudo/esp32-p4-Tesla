@@ -5,6 +5,7 @@
 - Add a real SoftAP health check (mode plus AP address), clear stale AP admission state, and restart an AP that disappears on the five-second retry gate. Do not falsely publish AP/BLE readiness when an AP+STA start fails. Report `staRadioReserved` in `/api/wifi/status`.
 - Retry DNS responder task creation if FreeRTOS task allocation fails instead of permanently recording it as started.
 - Network (v3.35.4 work, branch refactor/v3.35.4-network-stability): AP health now requires the AP_STOP-cleared admission gate, READY phase, AP mode and address, so a stopped SoftAP is no longer reported healthy.
+- Network event log (P0-06): a fixed 128-entry ring records AP up/down/fail, client join/leave, STA join request/timeout/up/down (with Wi-Fi reason code), NAPT on/off/fail and Hosted failures. Read via `GET /api/network/events?since=N` (returns `missed` when older events were overwritten). `GET /api/network/status` consolidates AP/STA/NAPT/heap state. Both are read-only and contain no credentials.
 - NAPT lifecycle: NAT state is tied to the SoftAP interface. Any AP up/down transition clears the cached NAT flag so it is re-applied on the new interface; failed enable/disable calls keep the previous state and retry on the 5 s gate. `/api/wifi/status` reports `naptState`, `naptFailures` and `naptAttempts`.
 - Boot starts the AP first, then requests the STA join without blocking. The 20 s boot scan/wait loop is removed; the join outcome is handled by the service loop and the dashboard join path uses the same request.
 

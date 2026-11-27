@@ -1,6 +1,7 @@
 #pragma once
 #include "wifi_client_pure.h"
 #include "napt_state_pure.h"
+#include "network_events_pure.h"
 // Optional STA uplink with AP fallback. Runtime credentials are stored in the
 // `wificlient` NVS namespace. A git-ignored wifi_boot_credentials.h remains a
 // one-time/default fallback for existing builds; settings saved from the web UI
@@ -126,6 +127,7 @@ static void wifiBootStaBeginJoin(uint32_t now) {
   WiFi.setAutoReconnect(false);
   WiFi.begin(wifiBootStaSsid, wifiBootStaPassword);
   wifiBootStaAttemptStartMs = now;
+  netEventRecord(now, NET_EV_STA_JOIN_REQ);
 }
 
 // Non-blocking (P0-04): starts one STA join and returns immediately. The result
@@ -148,8 +150,13 @@ static void wifiBootStaUpdateNapt(bool want, bool apUp, uint32_t now) {
   if (!naptPureShouldApply(wifiBootStaNapt, want, now, WIFI_BOOT_STA_AP_RETRY_MS)) return;
   const bool ok = WiFi.AP.enableNAPT(want);
   naptPureOnResult(wifiBootStaNapt, want, ok, now);
-  if (ok) Serial.printf("[P4-CAN WiFi] NAPT %s\n", want ? "on" : "off");
-  else Serial.printf("[P4-CAN WiFi] NAPT %s failed; retrying\n", want ? "enable" : "disable");
+  if (ok) {
+    netEventRecord(now, want ? NET_EV_NAPT_ON : NET_EV_NAPT_OFF);
+    Serial.printf("[P4-CAN WiFi] NAPT %s\n", want ? "on" : "off");
+  } else {
+    netEventRecord(now, NET_EV_NAPT_FAIL, want ? 1 : 0);
+    Serial.printf("[P4-CAN WiFi] NAPT %s failed; retrying\n", want ? "enable" : "disable");
+  }
 }
 
 static void wifiBootStaService() {
@@ -181,6 +188,7 @@ static void wifiBootStaService() {
       wifiClientAttemptExpiredPure(wifiBootStaAttemptStartMs, now, WIFI_CLIENT_CONNECT_TIMEOUT_MS)) {
     WiFi.disconnect(false);
     wifiClientOnFailedPure(wifiBootStaPolicy, now);
+    netEventRecord(now, NET_EV_STA_JOIN_TIMEOUT);
     Serial.printf("[P4-CAN WiFi] STA reconnect to %s timed out\n", wifiBootStaSsid);
   }
   if (wifiClientBeginAttemptPure(wifiBootStaPolicy, now, false)) wifiBootStaBeginJoin(now);
