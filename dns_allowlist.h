@@ -4,6 +4,7 @@
 // dns_allowlist_pure.h. Enforcement is DNS-only: hardcoded IPs and DoH are not covered.
 #include "dns_allowlist_pure.h"
 #include "dns_tx_pure.h"
+#include "dns_cache_pure.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -35,6 +36,8 @@ static DnsAllowRecent gDnsAllowRecent[DNS_ALLOW_RECENT_CAPACITY] = {};
 static uint8_t gDnsAllowRecentCount = 0;
 static bool gDnsAllowTaskStarted = false;
 static TaskHandle_t gDnsAllowTaskHandle = nullptr;
+// Bumped on every saved policy change; the responder flushes its reply cache on change.
+static uint32_t gDnsPolicyGen = 0;
 
 static void dnsAllowLockInit() {
   if (!gDnsAllowMutex) gDnsAllowMutex = xSemaphoreCreateMutex();
@@ -120,6 +123,7 @@ static void dnsAllowRecordBlocked(const char *domain) {
 static WiFiUDP gDnsUp;
 static bool gDnsUpOpen = false;
 static DnsTxTable gDnsTx;
+static DnsCache gDnsCache;
 
 // Sends one client query upstream. Returns true when the reply will be delivered
 // later by dnsAllowPumpUpstream(). Returns false when the query cannot be forwarded.
@@ -169,6 +173,7 @@ static void dnsAllowPumpUpstream(WiFiUDP &udp) {
     if (slot < 0) continue;
     const DnsTxEntry e = gDnsTx.e[slot];
     dnsTxRelease(gDnsTx, slot);
+    dnsCacheStore(gDnsCache, e.qname, e.qtype, resp, (size_t)got, millis());
     resp[0] = (uint8_t)(e.clientId >> 8);
     resp[1] = (uint8_t)(e.clientId & 0xFF);
     udp.beginPacket(IPAddress((uint32_t)e.clientAddr), e.clientPort);
@@ -214,13 +219,21 @@ static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
     olen = dnsAllowBuildRcodePure(q, qlen, qend, 3, out, sizeof(out));  // NXDOMAIN
     dnsAllowRecordBlocked(name);
   } else {
-    const IPAddress upstream = WiFi.dnsIP(0);
-    if (WiFi.status() == WL_CONNECTED && upstream != IPAddress(0, 0, 0, 0) &&
-        dnsAllowForwardAsync(upstream, q, qlen, name, qtype, client, clientPort)) {
-      return;  // answered by dnsAllowPumpUpstream() or dnsAllowExpirePending()
+    const uint16_t clientId = (uint16_t)((q[0] << 8) | q[1]);
+    const int hit = dnsCacheLookup(gDnsCache, name, qtype, millis());
+    const size_t hitLen = dnsCacheCopyFor(gDnsCache, hit, clientId, out, sizeof(out));
+    if (hitLen > 0) {
+      gDnsAllowAnsweredTotal++;
+      olen = hitLen;
+    } else {
+      const IPAddress upstream = WiFi.dnsIP(0);
+      if (WiFi.status() == WL_CONNECTED && upstream != IPAddress(0, 0, 0, 0) &&
+          dnsAllowForwardAsync(upstream, q, qlen, name, qtype, client, clientPort)) {
+        return;  // answered by dnsAllowPumpUpstream() or dnsAllowExpirePending()
+      }
+      gDnsAllowUpstreamFail++;
+      olen = dnsAllowBuildRcodePure(q, qlen, qend, 2, out, sizeof(out));  // SERVFAIL
     }
-    gDnsAllowUpstreamFail++;
-    olen = dnsAllowBuildRcodePure(q, qlen, qend, 2, out, sizeof(out));  // SERVFAIL
   }
   if (olen == 0) return;
   udp.beginPacket(client, clientPort);
@@ -231,10 +244,20 @@ static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
 static void dnsAllowTask(void *) {
   WiFiUDP udp;
   bool bound = false;
+  uint32_t seenPolicyGen = 0;
+  IPAddress cacheUpstream;
   for (;;) {
     if (!bound) {
       if (WiFi.getMode() & WIFI_MODE_AP) bound = udp.begin(53);
       if (!bound) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
+    }
+    // Cached replies are only valid for the policy and upstream resolver they came from.
+    const uint32_t policyGen = __atomic_load_n(&gDnsPolicyGen, __ATOMIC_ACQUIRE);
+    const IPAddress upstreamNow = WiFi.dnsIP(0);
+    if (policyGen != seenPolicyGen || upstreamNow != cacheUpstream) {
+      dnsCacheFlush(gDnsCache);
+      seenPolicyGen = policyGen;
+      cacheUpstream = upstreamNow;
     }
     // Upstream replies and deadlines first, so answers are not held behind new queries.
     dnsAllowPumpUpstream(udp);
@@ -304,6 +327,7 @@ static bool dnsAllowSet(bool enabled, const char *text, size_t textLen, const ch
     dnsAllowLoadLocked();
     gDnsAllowEnabled = enabled;
     memcpy(gDnsAllowRules, canon, len + 1);
+    __atomic_add_fetch(&gDnsPolicyGen, 1u, __ATOMIC_RELEASE);
   }
   dnsAllowUnlock();
   if (!saved && err) *err = "NVS write failed";
@@ -378,6 +402,11 @@ static String dnsAllowDiagJson() {
   j += ",\"upstreamTimeouts\":"; j += String((unsigned)gDnsTx.timeouts);
   j += ",\"upstreamMismatched\":"; j += String((unsigned)gDnsTx.mismatched);
   j += ",\"upstreamFull\":"; j += String((unsigned)gDnsTx.full);
+  j += ",\"cacheEntries\":"; j += String((unsigned)dnsCacheEntries(gDnsCache));
+  j += ",\"cacheHits\":"; j += String((unsigned)gDnsCache.hits);
+  j += ",\"cacheMisses\":"; j += String((unsigned)gDnsCache.misses);
+  j += ",\"cacheStored\":"; j += String((unsigned)gDnsCache.stored);
+  j += ",\"cacheEvicted\":"; j += String((unsigned)gDnsCache.evicted);
   esp_netif_t *apNetif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
   j += ",\"apNetif\":"; j += apNetif ? "true" : "false";
   const char *dhcp = "unknown";
