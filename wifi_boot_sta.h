@@ -3,6 +3,7 @@
 #include "napt_state_pure.h"
 #include "network_events_pure.h"
 #include "network_command_pure.h"
+#include "network_recovery_pure.h"
 // Optional STA uplink with AP fallback. Runtime credentials are stored in the
 // `wificlient` NVS namespace. A git-ignored wifi_boot_credentials.h remains a
 // one-time/default fallback for existing builds; settings saved from the web UI
@@ -167,6 +168,9 @@ static NetCommandQueue wifiBootStaCommands;
 static uint32_t wifiBootStaCommandNotBeforeMs = 0;
 [[maybe_unused]] static uint32_t wifiBootStaCommandSeq = 0;  // submitter ids (web_api.h)
 static void wifiBootStaApplyCommand(const NetCommand &cmd);  // defined in web_api.h
+// Uplink recovery accounting (P0-09). The STA reconnect gate stays in wifi_client_pure,
+// whose backoff already limits reconnects; this records attempts and outcomes.
+static RecoveryState wifiBootStaRecovery;
 // Commands share one settle point; a later, shorter request must not shorten it.
 static void wifiBootStaCommandSettle(uint32_t until) {
   if ((int32_t)(until - wifiBootStaCommandNotBeforeMs) > 0) wifiBootStaCommandNotBeforeMs = until;
@@ -201,7 +205,10 @@ static void wifiBootStaService() {
   wifiBootStaUpdateNapt(linkUp && apUpLater, apUpLater, now);
   if (!configured) return;
   if (wifiClientSyncLinkPure(wifiBootStaPolicy, linkUp, now)) wifiBootStaDownSinceMs = now;
-  if (linkUp) return;
+  if (linkUp) {
+    recoveryReportOutcome(wifiBootStaRecovery, RECOVERY_FAULT_STA, true, now);
+    return;
+  }
 
   if (wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTING &&
       wifiClientAttemptExpiredPure(wifiBootStaAttemptStartMs, now, WIFI_CLIENT_CONNECT_TIMEOUT_MS)) {
@@ -210,5 +217,8 @@ static void wifiBootStaService() {
     netEventRecord(now, NET_EV_STA_JOIN_TIMEOUT);
     Serial.printf("[P4-CAN WiFi] STA reconnect to %s timed out\n", wifiBootStaSsid);
   }
-  if (wifiClientBeginAttemptPure(wifiBootStaPolicy, now, false)) wifiBootStaBeginJoin(now);
+  if (wifiClientBeginAttemptPure(wifiBootStaPolicy, now, false)) {
+    recoveryRecordAttempt(wifiBootStaRecovery, RECOVERY_FAULT_STA, now);
+    wifiBootStaBeginJoin(now);
+  }
 }

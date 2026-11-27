@@ -5,6 +5,7 @@
 #include "dns_allowlist_pure.h"
 #include "dns_tx_pure.h"
 #include "dns_cache_pure.h"
+#include "network_recovery_pure.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -124,6 +125,9 @@ static WiFiUDP gDnsUp;
 static bool gDnsUpOpen = false;
 static DnsTxTable gDnsTx;
 static DnsCache gDnsCache;
+// L0 recovery for the responder (P0-09). Owned by the responder task only.
+static RecoveryState gDnsRecovery;
+static bool gDnsFaultSeen = false;
 
 // Sends one client query upstream. Returns true when the reply will be delivered
 // later by dnsAllowPumpUpstream(). Returns false when the query cannot be forwarded.
@@ -180,6 +184,7 @@ static void dnsAllowPumpUpstream(WiFiUDP &udp) {
     udp.write(resp, (size_t)got);
     udp.endPacket();
     gDnsAllowAnsweredTotal++;
+    recoveryReportOutcome(gDnsRecovery, RECOVERY_FAULT_DNS, true, millis());
   }
 }
 
@@ -192,6 +197,7 @@ static void dnsAllowExpirePending(WiFiUDP &udp) {
     uint8_t out[512];
     const size_t olen = dnsTxBuildServfail(e.clientId, e.qname, e.qtype, out, sizeof(out));
     gDnsAllowUpstreamFail++;
+    gDnsFaultSeen = true;  // a pending query timed out: a possible stuck upstream socket
     if (olen == 0) continue;
     udp.beginPacket(IPAddress((uint32_t)e.clientAddr), e.clientPort);
     udp.write(out, olen);
@@ -262,6 +268,16 @@ static void dnsAllowTask(void *) {
     // Upstream replies and deadlines first, so answers are not held behind new queries.
     dnsAllowPumpUpstream(udp);
     dnsAllowExpirePending(udp);
+    if (gDnsFaultSeen) {
+      gDnsFaultSeen = false;
+      const uint32_t now = millis();
+      if (recoveryDecide(gDnsRecovery, RECOVERY_FAULT_DNS, now, true) == RECOVERY_ACT_DNS_SOCKET) {
+        // L0: drop the upstream socket; the next forwarded query reopens it.
+        recoveryRecordAttempt(gDnsRecovery, RECOVERY_FAULT_DNS, now);
+        gDnsUp.stop();
+        gDnsUpOpen = false;
+      }
+    }
     const int n = udp.parsePacket();
     if (n <= 0 || n > 512) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
     uint8_t q[512];
@@ -402,6 +418,7 @@ static String dnsAllowDiagJson() {
   j += ",\"upstreamTimeouts\":"; j += String((unsigned)gDnsTx.timeouts);
   j += ",\"upstreamMismatched\":"; j += String((unsigned)gDnsTx.mismatched);
   j += ",\"upstreamFull\":"; j += String((unsigned)gDnsTx.full);
+  j += ",\"recoveryDnsActions\":"; j += String((unsigned)gDnsRecovery.totalActions);
   j += ",\"cacheEntries\":"; j += String((unsigned)dnsCacheEntries(gDnsCache));
   j += ",\"cacheHits\":"; j += String((unsigned)gDnsCache.hits);
   j += ",\"cacheMisses\":"; j += String((unsigned)gDnsCache.misses);

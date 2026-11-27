@@ -4,9 +4,11 @@
 // Tiered network recovery policy (P0-09, pure logic; no hardware access).
 //
 // Each fault domain maps to the smallest action that addresses it. Actions are
-// rate limited per domain (exponential backoff on repeated failure) and globally
-// (a budget per window), which stops recovery storms. Whole-device reboot (L5)
-// is not representable here: it is never automatic.
+// rate limited per domain (exponential backoff on repeated failure). Disruptive
+// actions (AP, DHCP and Hosted restarts) also share a global budget per window,
+// which stops restart storms. Uplink reconnects and DNS socket rebinds are not
+// disruptive and are never held by the budget, so a returning hotspot is joined
+// promptly. Whole-device reboot (L5) is not representable here: never automatic.
 //
 // Policy: a DNS fault never restarts the uplink, an uplink fault never rebuilds
 // the AP, a DHCP fault restarts only DHCP, and Hosted-session recovery runs only
@@ -47,6 +49,11 @@ struct RecoveryState {
   uint32_t suppressed = 0;  // decisions refused by cooldown or budget
 };
 
+// Disruptive actions tear down service that clients are using.
+static inline bool recoveryIsDisruptive(RecoveryAction a) {
+  return a == RECOVERY_ACT_AP_RESTART || a == RECOVERY_ACT_DHCP_RESTART || a == RECOVERY_ACT_HOSTED_SESSION;
+}
+
 static inline RecoveryAction recoveryActionFor(RecoveryFault f) {
   switch (f) {
     case RECOVERY_FAULT_DNS: return RECOVERY_ACT_DNS_SOCKET;
@@ -77,8 +84,9 @@ static inline RecoveryAction recoveryDecide(const RecoveryState &s, RecoveryFaul
   if (s.failures[f] > 0 && (int32_t)(nowMs - s.nextAllowedMs[f]) < 0) return RECOVERY_ACT_WAIT;
   uint32_t used = s.actionsInWindow;
   if ((uint32_t)(nowMs - s.windowStartMs) >= RECOVERY_WINDOW_MS) used = 0;  // window rolled over
-  if (used >= RECOVERY_WINDOW_BUDGET) return RECOVERY_ACT_BUDGET_EXHAUSTED;
-  return recoveryActionFor(f);
+  const RecoveryAction a = recoveryActionFor(f);
+  if (recoveryIsDisruptive(a) && used >= RECOVERY_WINDOW_BUDGET) return RECOVERY_ACT_BUDGET_EXHAUSTED;
+  return a;
 }
 
 // Records a started attempt: opens the next cooldown window for this domain and
@@ -89,7 +97,7 @@ static inline void recoveryRecordAttempt(RecoveryState &s, RecoveryFault f, uint
     s.windowStartMs = nowMs;
     s.actionsInWindow = 0;
   }
-  s.actionsInWindow++;
+  if (recoveryIsDisruptive(recoveryActionFor(f))) s.actionsInWindow++;
   s.totalActions++;
   s.failures[f]++;  // assume failure until a success is reported
   s.nextAllowedMs[f] = nowMs + recoveryCooldownMs(s.failures[f]);

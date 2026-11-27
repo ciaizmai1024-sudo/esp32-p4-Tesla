@@ -28,8 +28,8 @@ static void testBackoffAndCap() {
     assert(recoveryDecide(s, RECOVERY_FAULT_STA, now + expected[i] - 1, true) == RECOVERY_ACT_WAIT);
     now += expected[i];
   }
-  // Six attempts used the window budget (195 s of backoff is inside 10 minutes).
-  assert(recoveryDecide(s, RECOVERY_FAULT_STA, now, true) == RECOVERY_ACT_BUDGET_EXHAUSTED);
+  // Uplink reconnects are not budgeted: the backoff alone governs them.
+  assert(recoveryDecide(s, RECOVERY_FAULT_STA, now, true) == RECOVERY_ACT_STA_RECONNECT);
   assert(recoveryCooldownMs(4) == 40000 && recoveryCooldownMs(5) == 60000 && recoveryCooldownMs(50) == 60000);
 }
 
@@ -52,22 +52,37 @@ static void testDomainsAreIndependent() {
   assert(recoveryDecide(s, RECOVERY_FAULT_AP, 1000, true) == RECOVERY_ACT_AP_RESTART);
 }
 
-// The global budget stops storms across domains; it refills after the window.
+// The budget limits disruptive restarts (AP, DHCP) and refills after the window.
+// Spacing of 61 s lets every domain's cooldown expire between attempts.
 static void testWindowBudget() {
   RecoveryState s;
   uint32_t now = 0;
-  const RecoveryFault domains[] = {RECOVERY_FAULT_DNS, RECOVERY_FAULT_STA, RECOVERY_FAULT_AP,
-                                   RECOVERY_FAULT_DHCP, RECOVERY_FAULT_DNS, RECOVERY_FAULT_STA};
   for (uint8_t i = 0; i < RECOVERY_WINDOW_BUDGET; ++i) {
-    attempt(s, domains[i], now);  // 6 s apart: each domain's first cooldown has expired
-    now += 6000;
+    attempt(s, (i % 2) ? RECOVERY_FAULT_DHCP : RECOVERY_FAULT_AP, now);
+    now += 61000;
   }
-  assert(recoveryDecide(s, RECOVERY_FAULT_HOSTED, now, true) == RECOVERY_ACT_BUDGET_EXHAUSTED);
+  assert(recoveryDecide(s, RECOVERY_FAULT_AP, now, true) == RECOVERY_ACT_BUDGET_EXHAUSTED);
+  assert(recoveryDecide(s, RECOVERY_FAULT_DHCP, now, true) == RECOVERY_ACT_BUDGET_EXHAUSTED);
   // Still exhausted just before the window ends, free again after it rolls over.
-  assert(recoveryDecide(s, RECOVERY_FAULT_DNS, RECOVERY_WINDOW_MS - 1, true) == RECOVERY_ACT_BUDGET_EXHAUSTED);
-  assert(recoveryDecide(s, RECOVERY_FAULT_DNS, RECOVERY_WINDOW_MS, true) == RECOVERY_ACT_DNS_SOCKET);
-  recoveryRecordAttempt(s, RECOVERY_FAULT_DNS, RECOVERY_WINDOW_MS);
+  assert(recoveryDecide(s, RECOVERY_FAULT_AP, RECOVERY_WINDOW_MS - 1, true) == RECOVERY_ACT_BUDGET_EXHAUSTED);
+  assert(recoveryDecide(s, RECOVERY_FAULT_AP, RECOVERY_WINDOW_MS, true) == RECOVERY_ACT_AP_RESTART);
+  recoveryRecordAttempt(s, RECOVERY_FAULT_AP, RECOVERY_WINDOW_MS);
   assert(s.actionsInWindow == 1 && s.totalActions == RECOVERY_WINDOW_BUDGET + 1u);
+}
+
+// Non-disruptive recovery (uplink reconnect, DNS rebind) is never held by the budget.
+static void testBudgetDoesNotBlockUplinkOrDns() {
+  RecoveryState s;
+  uint32_t now = 0;
+  for (uint8_t i = 0; i < RECOVERY_WINDOW_BUDGET; ++i) {
+    attempt(s, RECOVERY_FAULT_AP, now);
+    now += 61000;
+  }
+  assert(recoveryDecide(s, RECOVERY_FAULT_AP, now, true) == RECOVERY_ACT_BUDGET_EXHAUSTED);
+  assert(recoveryDecide(s, RECOVERY_FAULT_STA, now, true) == RECOVERY_ACT_STA_RECONNECT);
+  assert(recoveryDecide(s, RECOVERY_FAULT_DNS, now, true) == RECOVERY_ACT_DNS_SOCKET);
+  attempt(s, RECOVERY_FAULT_STA, now);
+  assert(s.actionsInWindow == RECOVERY_WINDOW_BUDGET);  // uplink attempts do not consume the budget
 }
 
 // Hosted-session recovery is refused unless the driver supports it.
@@ -94,6 +109,7 @@ int main() {
   testSuccessResetsBackoff();
   testDomainsAreIndependent();
   testWindowBudget();
+  testBudgetDoesNotBlockUplinkOrDns();
   testHostedUnsupportedIsReportOnly();
   testWraparound();
   std::puts("PASS: network recovery policy (domain mapping, backoff cap, reset on success, budget window, unsupported Hosted, wraparound)");

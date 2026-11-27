@@ -331,7 +331,23 @@ static void testSettleKeepsLatestDeadline() {
   assert(g_applied.size() == 1 && g_applied[0] == NET_CMD_APPLY_AP_CONFIG);
 }
 
+// P0-09: uplink reconnects are counted; the outcome clears the failure streak.
+static void testUplinkRecoveryAccounting() {
+  resetAll(true);
+  assert(bootJoin());
+  wifiBootStaRecovery = RecoveryState();
+  setHotspot(false);
+  runUntil(g_now + 500);       // drop observed
+  runUntil(g_now + 6000);      // reconnect attempt after the 5 s policy backoff
+  assert(wifiBootStaRecovery.totalActions == 1 && wifiBootStaRecovery.failures[RECOVERY_FAULT_STA] == 1);
+  setHotspot(true);
+  runUntil(g_now + 3000);      // hotspot back: link up
+  assert(wifiBootStaConnected);
+  assert(wifiBootStaRecovery.failures[RECOVERY_FAULT_STA] == 0);
+}
+
 int main() {
+  testUplinkRecoveryAccounting();
   testSettleKeepsLatestDeadline();
   testQueuedCommandsApplyInOrderAfterSettle();
   testApRestartReappliesNat();

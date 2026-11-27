@@ -2395,6 +2395,8 @@ static String networkStatusJson() {
   jw.string("naptState", naptPureStateText(naptPureState(wifiBootStaNapt, wifiBootStaConnected)));
   jw.u32("naptFailures", wifiBootStaNapt.failures);
   jw.u32("apEpoch", wifiBootStaNapt.apEpoch);
+  jw.u32("staRecoveryActions", wifiBootStaRecovery.totalActions);
+  jw.u32("staRecoveryFailures", wifiBootStaRecovery.failures[RECOVERY_FAULT_STA]);
   jw.boolean("bleStartupAllowed", p4NetworkAllowsBle());
   jw.u32("eventLatestSeq", netEventLatestSeq(netEventLog));
   jw.u32("eventOldestSeq", netEventOldestSeq(netEventLog));
