@@ -34,7 +34,7 @@ jobs:
       - name: Install Arduino CLI
         uses: arduino/setup-arduino-cli@v2
         with:
-          version: latest
+          version: "1.6.0"
 
       - name: Cache Arduino ESP32 core
         uses: actions/cache@v4
