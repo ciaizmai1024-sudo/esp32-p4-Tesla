@@ -39,6 +39,17 @@ static void dnsAllowLockInit() {
   if (!gDnsAllowMutex) gDnsAllowMutex = xSemaphoreCreateMutex();
 }
 
+// Bounded lock: a missing or stuck mutex must not hang the responder or an HTTP
+// handler. Callers fail closed (SERVFAIL/503) instead of waiting forever.
+static const TickType_t DNS_ALLOW_LOCK_TICKS = pdMS_TO_TICKS(200);
+static bool dnsAllowLock() {
+  dnsAllowLockInit();
+  return gDnsAllowMutex != nullptr && xSemaphoreTake(gDnsAllowMutex, DNS_ALLOW_LOCK_TICKS) == pdTRUE;
+}
+static void dnsAllowUnlock() {
+  xSemaphoreGive(gDnsAllowMutex);
+}
+
 // Must be called with gDnsAllowMutex held.
 static void dnsAllowLoadLocked() {
   if (gDnsAllowLoaded) return;
@@ -65,17 +76,18 @@ static void dnsAllowLoadLocked() {
 }
 
 // Copies the current policy out under the mutex so the packet path never holds it long.
-static void dnsAllowSnapshot(bool &enabled, char *rules, size_t cap) {
-  xSemaphoreTake(gDnsAllowMutex, portMAX_DELAY);
+static bool dnsAllowSnapshot(bool &enabled, char *rules, size_t cap) {
+  if (!dnsAllowLock()) return false;
   dnsAllowLoadLocked();
   enabled = gDnsAllowEnabled;
   strncpy(rules, gDnsAllowRules, cap - 1);
   rules[cap - 1] = '\0';
-  xSemaphoreGive(gDnsAllowMutex);
+  dnsAllowUnlock();
+  return true;
 }
 
 static void dnsAllowRecordBlocked(const char *domain) {
-  xSemaphoreTake(gDnsAllowMutex, portMAX_DELAY);
+  if (!dnsAllowLock()) return;  // counters are best-effort; the NXDOMAIN answer still goes out
   gDnsAllowBlockedTotal++;
   uint8_t slot = DNS_ALLOW_RECENT_CAPACITY;
   for (uint8_t i = 0; i < gDnsAllowRecentCount; ++i) {
@@ -96,7 +108,7 @@ static void dnsAllowRecordBlocked(const char *domain) {
   }
   gDnsAllowRecent[slot].count++;
   gDnsAllowRecent[slot].lastMs = millis();
-  xSemaphoreGive(gDnsAllowMutex);
+  dnsAllowUnlock();
 }
 
 // Forwards one query to the STA's DNS server and waits for a reply with the same ID.
@@ -137,11 +149,12 @@ static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
 
   bool enabled = true;
   static char rules[DNS_ALLOW_TEXT_MAX + 1];
-  dnsAllowSnapshot(enabled, rules, sizeof(rules));
-
   uint8_t out[512];
   size_t olen = 0;
-  if (!dnsAllowDecisionPure(enabled, rules, name)) {
+  if (!dnsAllowSnapshot(enabled, rules, sizeof(rules))) {
+    // Policy unavailable: fail closed rather than forwarding unfiltered.
+    olen = dnsAllowBuildRcodePure(q, qlen, qend, 2, out, sizeof(out));  // SERVFAIL
+  } else if (!dnsAllowDecisionPure(enabled, rules, name)) {
     olen = dnsAllowBuildRcodePure(q, qlen, qend, 3, out, sizeof(out));  // NXDOMAIN
     dnsAllowRecordBlocked(name);
   } else {
@@ -219,11 +232,12 @@ static bool dnsAllowSet(bool enabled, const char *text, size_t textLen, const ch
     if (err) *err = "enabled allowlist needs at least one rule";
     return false;
   }
-  xSemaphoreTake(gDnsAllowMutex, portMAX_DELAY);
-  dnsAllowLoadLocked();
-  gDnsAllowEnabled = enabled;
-  memcpy(gDnsAllowRules, canon, len + 1);
-  xSemaphoreGive(gDnsAllowMutex);
+  // Persist first, then publish to RAM, both under the lock. A failed NVS write
+  // leaves the running policy unchanged, so RAM and flash never diverge.
+  if (!dnsAllowLock()) {
+    if (err) *err = "busy, retry";
+    return false;
+  }
   Preferences p;
   bool saved = false;
   if (p.begin("dnsallow", false)) {
@@ -231,6 +245,12 @@ static bool dnsAllowSet(bool enabled, const char *text, size_t textLen, const ch
             p.putString("rules", String(canon)) == len;
     p.end();
   }
+  if (saved) {
+    dnsAllowLoadLocked();
+    gDnsAllowEnabled = enabled;
+    memcpy(gDnsAllowRules, canon, len + 1);
+  }
+  dnsAllowUnlock();
   if (!saved && err) *err = "NVS write failed";
   return saved;
 }
@@ -238,7 +258,10 @@ static bool dnsAllowSet(bool enabled, const char *text, size_t textLen, const ch
 static bool dnsAllowAddConnectivity(const char **err) {
   char cur[DNS_ALLOW_TEXT_MAX + 1];
   bool enabled = true;
-  dnsAllowSnapshot(enabled, cur, sizeof(cur));
+  if (!dnsAllowSnapshot(enabled, cur, sizeof(cur))) {
+    if (err) *err = "busy, retry";
+    return false;
+  }
   String merged = String(cur);
   if (merged.length() > 0) merged += '\n';
   merged += DNS_ALLOW_CONNCHECK;
@@ -251,7 +274,7 @@ static String dnsAllowStatusJson() {
   DnsAllowRecent recent[DNS_ALLOW_RECENT_CAPACITY];
   uint8_t recentCount = 0;
   uint32_t blocked = 0, answered = 0, upstreamFail = 0;
-  xSemaphoreTake(gDnsAllowMutex, portMAX_DELAY);
+  if (!dnsAllowLock()) return String("{\"ok\":false,\"error\":\"busy, retry\"}");
   dnsAllowLoadLocked();
   enabled = gDnsAllowEnabled;
   strncpy(rules, gDnsAllowRules, sizeof(rules) - 1);
@@ -261,7 +284,7 @@ static String dnsAllowStatusJson() {
   blocked = gDnsAllowBlockedTotal;
   answered = gDnsAllowAnsweredTotal;
   upstreamFail = gDnsAllowUpstreamFail;
-  xSemaphoreGive(gDnsAllowMutex);
+  dnsAllowUnlock();
 
   size_t ruleCount = 0;
   for (const char *p = rules; *p; ++p) if (*p == '\n') ++ruleCount;

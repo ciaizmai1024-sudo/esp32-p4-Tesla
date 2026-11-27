@@ -6823,7 +6823,10 @@ static void httpDnsAllowlistGet() {
 static void httpDnsAllowlistSet() {
   bool enabled = true;
   char current[DNS_ALLOW_TEXT_MAX + 1];
-  dnsAllowSnapshot(enabled, current, sizeof(current));
+  if (!dnsAllowSnapshot(enabled, current, sizeof(current))) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"DNS policy busy, retry\"}");
+    return;
+  }
   if (server.hasArg("enabled")) enabled = server.arg("enabled").toInt() != 0;
   const String rules = server.hasArg("rules") ? server.arg("rules") : String(current);
   if (rules.length() > DNS_ALLOW_TEXT_MAX + 512) {
