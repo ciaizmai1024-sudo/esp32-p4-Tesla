@@ -30,7 +30,6 @@ static bool g_apFail = false;
 static bool g_hosted = true;
 
 static uint32_t millis() { return g_now; }
-static void delay(uint32_t ms) { g_now += ms; }
 
 struct FakeSerial {
   template <typename... A> void printf(const char *, A...) {}
@@ -119,9 +118,21 @@ static void runUntil(uint32_t t) {
   }
 }
 
+// Boot-time join as the firmware now performs it: one non-blocking request,
+// then the service loop observes the outcome. Returns the join result.
+static bool bootJoin() {
+  if (!wifiBootStaRequestJoin()) return false;
+  const uint32_t deadline = g_now + WIFI_CLIENT_CONNECT_TIMEOUT_MS + 1000;
+  while (g_now < deadline && wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTING) {
+    g_now += 500;
+    wifiBootStaService();
+  }
+  return wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTED;
+}
+
 static void testBootJoinSucceeds() {
   resetAll(true);
-  assert(wifiBootStaTryConnect());
+  assert(bootJoin());
   assert(g_linkUp && wifiBootStaConnected);
   assert(wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTED);
   assert(!g_autoReconnect);  // the service owns retries
@@ -134,7 +145,7 @@ static void testBootJoinSucceeds() {
 // STA up: the AP runs alongside it and NAT is on; the uplink drop turns NAT off.
 static void testApStaWithNat() {
   resetAll(true);
-  assert(wifiBootStaTryConnect());
+  assert(bootJoin());
   runUntil(6000);  // first AP start is due once the 5 s retry gap has passed
   assert(g_apUp && g_mode == WIFI_AP_STA);  // AP+STA while the uplink is up
   assert(g_linkUp && g_napt);
@@ -148,7 +159,7 @@ static void testApStaWithNat() {
 // five-second AP gate rather than waiting through the initial 30-second grace.
 static void testUnexpectedApLossRestarts() {
   resetAll(true);
-  assert(wifiBootStaTryConnect());
+  assert(bootJoin());
   runUntil(6000);
   assert(g_apUp && wifiBootStaApFallbackStarted && g_apStarts.size() == 1);
   g_apUp = false;
@@ -161,7 +172,7 @@ static void testUnexpectedApLossRestarts() {
 // Boot join ok, then hotspot off: backoff reconnects, AP after 30 s, STA recovers.
 static void testRuntimeDropAndApFallback() {
   resetAll(true);
-  assert(wifiBootStaTryConnect());
+  assert(bootJoin());
   g_begins.clear();  // ignore the boot join; only runtime attempts are checked below
   runUntil(1000);
   const uint32_t t0 = g_now;
@@ -196,24 +207,30 @@ static void testRuntimeDropAndApFallback() {
   assert(g_begins.size() == 2);    // no reconnect spam while connected
 }
 
-// Boot could not find the hotspot; wifiApBootStart already started the AP.
+// Boot could not find the hotspot. The AP is started first (P0-03), then the
+// join runs in the background and times out after 20 s without blocking boot.
 static void testBootFailureKeepsSingleAp() {
   resetAll(false);
-  assert(!wifiBootStaTryConnect());
-  assert(wifiBootStaPolicy.phase == WIFI_CLIENT_RETRY_WAIT && wifiBootStaPolicy.failures == 1);
-  // Boot starts the AP itself.
-  assert(wifiBootStaEnsureAp());
+  assert(wifiBootStaEnsureAp());  // firmware starts the AP before the join
   g_apStarts.clear();
 
-  runUntil(45000);
-  assert(g_apStarts.empty());  // service never opens a second AP
-  assert(g_begins.size() == 2);
-  assert(g_begins[0] == 5000u);
-  assert(g_begins[1] == 40000u);  // fail at 25 s -> 15 s backoff -> attempt at 40 s
+  assert(!bootJoin());            // join begins at 0 and times out at 20 s
+  assert(g_now == 20000u);
+  assert(wifiBootStaPolicy.phase == WIFI_CLIENT_RETRY_WAIT && wifiBootStaPolicy.failures == 1);
+  assert(g_begins.size() == 1 && g_begins[0] == 0u);
 
-  // Hotspot returns during the second attempt (40-60 s window): join completes.
+  // Backoff after the first failure is 5 s (attempt at 25 s), then 15 s after the second.
+  runUntil(25000);
+  assert(g_begins.size() == 2 && g_begins[1] == 25000u);
+  runUntil(45000);
+  assert(wifiBootStaPolicy.phase == WIFI_CLIENT_RETRY_WAIT && wifiBootStaPolicy.failures == 2);
+  runUntil(60000);
+  assert(g_begins.size() == 3 && g_begins[2] == 60000u);
+  assert(g_apStarts.empty());     // service never opens a second AP
+
+  // Hotspot returns during the third attempt: the join completes.
   setHotspot(true);
-  runUntil(47000);
+  runUntil(62000);
   assert(wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTED);
   assert(wifiBootStaConnected);
 }
@@ -221,7 +238,7 @@ static void testBootFailureKeepsSingleAp() {
 // AP start failure is retried every 5 s, not every 500 ms tick.
 static void testApStartRetryGate() {
   resetAll(false);
-  assert(!wifiBootStaTryConnect());  // boot failure at t=0, downSince=0
+  assert(!bootJoin());  // boot join fails at 20 s, downSince stays 0
   g_apFail = true;
   runUntil(31000);
   assert(g_apStarts.size() == 1 && g_apStarts[0] == 30000u);  // fallback due at 30 s
@@ -248,7 +265,20 @@ static void testHostedNotReadyIsInert() {
   g_hosted = true;
 }
 
+// P0-04: the boot-time request returns without waiting for the uplink.
+static void testRequestJoinIsNonBlocking() {
+  resetAll(true);
+  const uint32_t before = g_now;
+  assert(wifiBootStaRequestJoin());
+  assert(g_now == before);  // no delay(), no connect wait on the caller path
+  assert(wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTING);
+  assert(g_begins.size() == 1 && g_begins[0] == before);
+  assert(!wifiBootStaRequestJoin());  // a second request while connecting is ignored
+  assert(g_begins.size() == 1);
+}
+
 int main() {
+  testRequestJoinIsNonBlocking();
   testBootJoinSucceeds();
   testRuntimeDropAndApFallback();
   testUnexpectedApLossRestarts();

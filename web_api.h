@@ -2308,20 +2308,20 @@ static void wifiApBootStart() {
         (unsigned long)p4NetworkHostVersion[0], (unsigned long)p4NetworkHostVersion[1],
         (unsigned long)p4NetworkHostVersion[2], (unsigned long)p4NetworkSlaveVersion[0],
         (unsigned long)p4NetworkSlaveVersion[1], (unsigned long)p4NetworkSlaveVersion[2]);
-    if (wifiBootStaTryConnect()) {
-      Serial.printf("[P4-CAN WiFi] STA connected, IP %s\n", WiFi.localIP().toString().c_str());
-      // AP+STA: the AP stays up next to the uplink. If this start fails, wifiBootStaService retries.
+    if (wifiBootStaConfigured()) {
+      // AP first (P0-03): the SoftAP and WebServer come up before any uplink
+      // join. The join is started without blocking and driven by wifiBootStaService().
       if (wifiBootStaEnsureAp())
         Serial.printf("[P4-CAN WiFi] AP %s / http://192.168.4.1 (AP+STA)\n", wifiApActiveSsid.c_str());
       else
         Serial.println("[P4-CAN WiFi] AP start deferred to STA service retry");
       // p4NetworkStartAp opens the BLE admission gate only after a real AP
       // start. Never publish a false success when the AP start was deferred.
+      if (wifiBootStaRequestJoin()) Serial.println("[P4-CAN WiFi] STA join started in background");
       return;
     }
-    // STA not found or failed: fall back to the AP exactly as before.
-    // AP+STA when STA is configured, so the background join can keep retrying.
-    WiFi.mode(wifiBootStaConfigured() ? WIFI_AP_STA : WIFI_AP);
+    // AP-only fallback, unchanged from earlier releases.
+    WiFi.mode(WIFI_AP);
     String ssid, password;
     wifiApLoadConfig(ssid, password);
     ready = wifiApActivate(ssid, password, true);
@@ -2464,8 +2464,7 @@ static void httpWifiStaApply() {
   }
 
   WiFi.mode(WIFI_AP_STA);
-  if (wifiClientBeginAttemptPure(wifiBootStaPolicy, millis(), true))
-    wifiBootStaBeginJoin(millis());
+  wifiBootStaRequestJoin();
 }
 
 // ─── S3XY BLE multi-device HTTP ──────────────────────────────

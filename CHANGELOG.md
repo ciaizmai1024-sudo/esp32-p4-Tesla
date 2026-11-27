@@ -4,6 +4,8 @@
 - Stabilize the shared ESP32-C6 radio: an enabled STA/NAPT uplink reserves the radio for Wi-Fi and rejects S3XY Bluetooth enable requests instead of allowing BLE scans to remove the SoftAP. AP-only builds retain BLE with scan duty reduced from 80% to 10% and longer reconnect backoff.
 - Add a real SoftAP health check (mode plus AP address), clear stale AP admission state, and restart an AP that disappears on the five-second retry gate. Do not falsely publish AP/BLE readiness when an AP+STA start fails. Report `staRadioReserved` in `/api/wifi/status`.
 - Retry DNS responder task creation if FreeRTOS task allocation fails instead of permanently recording it as started.
+- Network (v3.35.4 work, branch refactor/v3.35.4-network-stability): AP health now requires the AP_STOP-cleared admission gate, READY phase, AP mode and address, so a stopped SoftAP is no longer reported healthy.
+- Boot starts the AP first, then requests the STA join without blocking. The 20 s boot scan/wait loop is removed; the join outcome is handled by the service loop and the dashboard join path uses the same request.
 
 - Add a DNS allowlist for AP clients on port 53. Only names that match the list resolve through the STA uplink; others get NXDOMAIN. Default list: 14 navigation domains (Tesla and Baidu map hosts). A connectivity-test button adds www.tesla.cn, tesla.cn, www.tesla.com, tesla.com and connman.vn.cloud.tesla.cn. Rules are editable in Settings > Internet Allowlist (rules are validated: names need two labels; `*.example.com` covers subdomains only) and are stored in NVS. DHCP hands out the AP address as DNS so lookups reach the filter.
 - The AP stays up while the STA uplink is connected (AP+STA); NAPT is enabled on the AP only while the STA is up.

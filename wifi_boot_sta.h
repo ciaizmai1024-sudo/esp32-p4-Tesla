@@ -127,37 +127,16 @@ static void wifiBootStaBeginJoin(uint32_t now) {
   wifiBootStaAttemptStartMs = now;
 }
 
-static bool wifiBootStaTryConnect() {
+// Non-blocking (P0-04): starts one STA join and returns immediately. The result
+// is consumed by wifiBootStaService() on later ticks, so neither the SoftAP nor
+// the WebServer waits for the uplink. No pre-join scan: scanning while the SoftAP
+// is live disturbs the shared channel.
+static bool wifiBootStaRequestJoin() {
   if (!wifiBootStaConfigured()) return false;
-  if (!WiFi.mode(WIFI_STA)) return false;
-  const uint32_t startMs = millis();
-  wifiClientBeginAttemptPure(wifiBootStaPolicy, startMs, true);
-  const int found = WiFi.scanNetworks(false, false);
-  bool seen = false;
-  for (int i = 0; i < found && !seen; ++i) seen = (WiFi.SSID(i) == wifiBootStaSsid);
-  WiFi.scanDelete();
-  if (!seen) {
-    Serial.printf("[P4-CAN WiFi] STA SSID %s not found (%d networks)\n", wifiBootStaSsid, found);
-    wifiClientOnFailedPure(wifiBootStaPolicy, millis());
-    wifiBootStaDownSinceMs = millis();
-    return false;
-  }
-  wifiBootStaBeginJoin(millis());
-  while (WiFi.status() != WL_CONNECTED &&
-         (uint32_t)(millis() - startMs) < WIFI_BOOT_STA_CONNECT_TIMEOUT_MS) {
-    delay(250);
-  }
-  if (WiFi.status() == WL_CONNECTED) {
-    wifiClientOnConnectedPure(wifiBootStaPolicy);
-    wifiBootStaConnected = true;
-    return true;
-  }
-  Serial.printf("[P4-CAN WiFi] STA join to %s failed (status %d)\n",
-                wifiBootStaSsid, (int)WiFi.status());
-  WiFi.disconnect(false);
-  wifiClientOnFailedPure(wifiBootStaPolicy, millis());
-  wifiBootStaDownSinceMs = millis();
-  return false;
+  const uint32_t now = millis();
+  if (!wifiClientBeginAttemptPure(wifiBootStaPolicy, now, true)) return false;
+  wifiBootStaBeginJoin(now);
+  return true;
 }
 
 static bool wifiBootStaNaptOn = false;
