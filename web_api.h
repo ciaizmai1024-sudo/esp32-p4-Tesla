@@ -2241,25 +2241,34 @@ static bool wifiApPersistConfig(const String &ssid, const String &password) {
   return a > 0 && b > 0;
 }
 
+// One SoftAP start attempt, no waiting. Retries belong to the caller's tick
+// (the webTask startup loop or the wifiBootStaService AP retry gate), so an AP
+// start never blocks the web task or the network owner.
 static bool wifiApStartOnce(const String &ssid, const String &password) {
-  for (uint8_t attempt = 0; attempt < 3; attempt++) {
-    if (p4NetworkStartAp(ssid.c_str(), password.c_str())) {
-      wifiApActiveSsid = ssid;
-      wifiApActivePassword = password;
-      dnsAllowOnApStarted();
-      return true;
-    }
-    P4CAN_SERIAL_PRINTF("WiFi: AP start failed for SSID=%s attempt=%u/3\n",
-                  ssid.c_str(), (unsigned)(attempt + 1));
-    vTaskDelay(pdMS_TO_TICKS(500));
+  if (p4NetworkStartAp(ssid.c_str(), password.c_str())) {
+    wifiApActiveSsid = ssid;
+    wifiApActivePassword = password;
+    dnsAllowOnApStarted();
+    return true;
   }
+  P4CAN_SERIAL_PRINTF("WiFi: AP start failed for SSID=%s\n", ssid.c_str());
   return false;
 }
 
+// A single transient failure must not replace the saved SSID with the default
+// one. Fall back only after several consecutive failures of the saved config.
+static constexpr uint8_t WIFI_AP_FALLBACK_AFTER_FAILURES = 3;
+static uint8_t wifiApCustomStartFailures = 0;
+
 static bool wifiApActivate(const String &requestedSsid, const String &requestedPassword, bool allowFallback) {
   if (!p4NetworkBeginWifi()) return false;
-  if (wifiApStartOnce(requestedSsid, requestedPassword)) return true;
+  if (wifiApStartOnce(requestedSsid, requestedPassword)) {
+    wifiApCustomStartFailures = 0;
+    return true;
+  }
   if (!allowFallback || p4NetworkPhase != P4_NET_AP_FAILED) return false;
+  if (++wifiApCustomStartFailures < WIFI_AP_FALLBACK_AFTER_FAILURES) return false;  // retry the saved SSID on the next tick
+  wifiApCustomStartFailures = 0;
 
   String fallbackSsid;
   wifiApBuildDefaultSsid(fallbackSsid);
