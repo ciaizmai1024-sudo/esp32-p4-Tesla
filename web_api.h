@@ -1,5 +1,6 @@
 #include "r79_timing_web.h"
 #include "wifi_boot_sta.h"
+#include "dns_allowlist.h"
 #pragma once
 #include "can_error_diag_macros.h"
 #include <stdarg.h>
@@ -2245,6 +2246,7 @@ static bool wifiApStartOnce(const String &ssid, const String &password) {
     if (p4NetworkStartAp(ssid.c_str(), password.c_str())) {
       wifiApActiveSsid = ssid;
       wifiApActivePassword = password;
+      dnsAllowOnApStarted();
       return true;
     }
     P4CAN_SERIAL_PRINTF("WiFi: AP start failed for SSID=%s attempt=%u/3\n",
@@ -2291,8 +2293,13 @@ static void wifiApBootStart() {
         (unsigned long)p4NetworkHostVersion[2], (unsigned long)p4NetworkSlaveVersion[0],
         (unsigned long)p4NetworkSlaveVersion[1], (unsigned long)p4NetworkSlaveVersion[2]);
     if (wifiBootStaTryConnect()) {
-      Serial.printf("[P4-CAN WiFi] STA connected, IP %s; AP not started\n", WiFi.localIP().toString().c_str());
-      // Admission gate for BLE; the web task sees wifiBootStaConnected and skips AP startup.
+      Serial.printf("[P4-CAN WiFi] STA connected, IP %s\n", WiFi.localIP().toString().c_str());
+      // AP+STA: the AP stays up next to the uplink. If this start fails, wifiBootStaService retries.
+      if (wifiBootStaEnsureAp())
+        Serial.printf("[P4-CAN WiFi] AP %s / http://192.168.4.1 (AP+STA)\n", wifiApActiveSsid.c_str());
+      else
+        Serial.println("[P4-CAN WiFi] AP start deferred to STA service retry");
+      // Admission gate for BLE; the web task sees wifiBootStaConnected and skips its AP loop.
       __atomic_store_n(&p4NetworkApStarted, true, __ATOMIC_RELEASE);
       return;
     }
@@ -6633,6 +6640,49 @@ static void httpResetRuntimeStats() {
   server.send(200, "application/json", "{\"ok\":true,\"action\":\"runtime-stats-reset\"}");
 }
 
+// ── DNS allowlist API ─────────────────────────────────────────────────────
+static void httpDnsAllowlistGet() {
+  server.send(200, "application/json", dnsAllowStatusJson());
+}
+
+static void httpDnsAllowlistSet() {
+  bool enabled = true;
+  char current[DNS_ALLOW_TEXT_MAX + 1];
+  dnsAllowSnapshot(enabled, current, sizeof(current));
+  if (server.hasArg("enabled")) enabled = server.arg("enabled").toInt() != 0;
+  const String rules = server.hasArg("rules") ? server.arg("rules") : String(current);
+  if (rules.length() > DNS_ALLOW_TEXT_MAX + 512) {
+    server.send(413, "application/json", "{\"ok\":false,\"error\":\"rules too long\"}");
+    return;
+  }
+  const char *err = nullptr;
+  if (!dnsAllowSet(enabled, rules.c_str(), rules.length(), &err)) {
+    String body = "{\"ok\":false,\"error\":\""; body += err ? err : "rejected"; body += "\"}";
+    server.send(400, "application/json", body);
+    return;
+  }
+  server.send(200, "application/json", dnsAllowStatusJson());
+}
+
+static void httpDnsAllowlistReset() {
+  const char *err = nullptr;
+  if (!dnsAllowSet(true, DNS_ALLOW_NAV_DEFAULT, sizeof(DNS_ALLOW_NAV_DEFAULT) - 1, &err)) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"reset failed\"}");
+    return;
+  }
+  server.send(200, "application/json", dnsAllowStatusJson());
+}
+
+static void httpDnsAllowlistConnectivity() {
+  const char *err = nullptr;
+  if (!dnsAllowAddConnectivity(&err)) {
+    String body = "{\"ok\":false,\"error\":\""; body += err ? err : "rejected"; body += "\"}";
+    server.send(400, "application/json", body);
+    return;
+  }
+  server.send(200, "application/json", dnsAllowStatusJson());
+}
+
 static void webTask(void *arg) {
   P4CAN_SERIAL_PRINTLN("WiFi: Starting AP...");
   while (!wifiBootStaConnected && !p4NetworkAllowsBle()) {
@@ -6665,6 +6715,10 @@ static void webTask(void *arg) {
   server.on("/api/wifi/status", HTTP_GET, httpWifiStatus);
   server.on("/api/wifi/apply", HTTP_POST, httpWifiApply);
   server.on("/api/ota/status", HTTP_GET, httpOtaStatus);
+  server.on("/api/dns/allowlist", HTTP_GET, httpDnsAllowlistGet);
+  server.on("/api/dns/allowlist", HTTP_POST, httpDnsAllowlistSet);
+  server.on("/api/dns/allowlist/reset", HTTP_POST, httpDnsAllowlistReset);
+  server.on("/api/dns/allowlist/connectivity", HTTP_POST, httpDnsAllowlistConnectivity);
   server.on("/update", HTTP_POST, httpOtaFinish, httpOtaUpload);
 
   if (!vehicleProfileSetupMode && !vehicleProfileNvsError) {

@@ -1,0 +1,299 @@
+#pragma once
+// AP-side DNS allowlist: answers port 53 for AP clients. Allowed names are resolved
+// through the STA uplink; everything else gets NXDOMAIN. Policy and wire helpers live in
+// dns_allowlist_pure.h. Enforcement is DNS-only: hardcoded IPs and DoH are not covered.
+#include "dns_allowlist_pure.h"
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#include "esp_netif.h"
+#include "esp_netif_defaults.h"
+#include "dhcpserver/dhcpserver.h"
+#include "dhcpserver/dhcpserver_options.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+static constexpr uint32_t DNS_ALLOW_UPSTREAM_TIMEOUT_MS = 1200;
+static constexpr uint8_t DNS_ALLOW_RECENT_CAPACITY = 8;
+
+struct DnsAllowRecent {
+  char domain[DNS_ALLOW_NAME_MAX + 1];
+  uint32_t count;
+  uint32_t lastMs;
+};
+
+static SemaphoreHandle_t gDnsAllowMutex = nullptr;
+static bool gDnsAllowLoaded = false;
+static bool gDnsAllowEnabled = true;
+static char gDnsAllowRules[DNS_ALLOW_TEXT_MAX + 1] = {};
+static uint32_t gDnsAllowBlockedTotal = 0;
+static uint32_t gDnsAllowAnsweredTotal = 0;
+static uint32_t gDnsAllowUpstreamFail = 0;
+static DnsAllowRecent gDnsAllowRecent[DNS_ALLOW_RECENT_CAPACITY] = {};
+static uint8_t gDnsAllowRecentCount = 0;
+static bool gDnsAllowTaskStarted = false;
+
+static void dnsAllowLockInit() {
+  if (!gDnsAllowMutex) gDnsAllowMutex = xSemaphoreCreateMutex();
+}
+
+// Must be called with gDnsAllowMutex held.
+static void dnsAllowLoadLocked() {
+  if (gDnsAllowLoaded) return;
+  gDnsAllowLoaded = true;
+  Preferences p;
+  bool haveRules = false;
+  if (p.begin("dnsallow", true)) {
+    gDnsAllowEnabled = p.getUChar("en", 1) != 0;
+    String stored = p.getString("rules", "");
+    p.end();
+    if (stored.length() > 0 && stored.length() <= DNS_ALLOW_TEXT_MAX) {
+      size_t len = 0, count = 0, rejected = 0;
+      if (dnsAllowCanonicalizePure(stored.c_str(), stored.length(), gDnsAllowRules, sizeof(gDnsAllowRules),
+                                   &len, &count, &rejected) && count > 0) {
+        haveRules = true;
+      }
+    }
+  }
+  if (!haveRules) {
+    size_t len = 0, count = 0, rejected = 0;
+    dnsAllowCanonicalizePure(DNS_ALLOW_NAV_DEFAULT, sizeof(DNS_ALLOW_NAV_DEFAULT) - 1, gDnsAllowRules,
+                             sizeof(gDnsAllowRules), &len, &count, &rejected);
+  }
+}
+
+// Copies the current policy out under the mutex so the packet path never holds it long.
+static void dnsAllowSnapshot(bool &enabled, char *rules, size_t cap) {
+  xSemaphoreTake(gDnsAllowMutex, portMAX_DELAY);
+  dnsAllowLoadLocked();
+  enabled = gDnsAllowEnabled;
+  strncpy(rules, gDnsAllowRules, cap - 1);
+  rules[cap - 1] = '\0';
+  xSemaphoreGive(gDnsAllowMutex);
+}
+
+static void dnsAllowRecordBlocked(const char *domain) {
+  xSemaphoreTake(gDnsAllowMutex, portMAX_DELAY);
+  gDnsAllowBlockedTotal++;
+  uint8_t slot = DNS_ALLOW_RECENT_CAPACITY;
+  for (uint8_t i = 0; i < gDnsAllowRecentCount; ++i) {
+    if (strcmp(gDnsAllowRecent[i].domain, domain) == 0) { slot = i; break; }
+  }
+  if (slot == DNS_ALLOW_RECENT_CAPACITY) {
+    if (gDnsAllowRecentCount < DNS_ALLOW_RECENT_CAPACITY) {
+      slot = gDnsAllowRecentCount++;
+    } else {
+      // Replace the least recently seen entry.
+      slot = 0;
+      for (uint8_t i = 1; i < DNS_ALLOW_RECENT_CAPACITY; ++i)
+        if (gDnsAllowRecent[i].lastMs < gDnsAllowRecent[slot].lastMs) slot = i;
+    }
+    strncpy(gDnsAllowRecent[slot].domain, domain, DNS_ALLOW_NAME_MAX);
+    gDnsAllowRecent[slot].domain[DNS_ALLOW_NAME_MAX] = '\0';
+    gDnsAllowRecent[slot].count = 0;
+  }
+  gDnsAllowRecent[slot].count++;
+  gDnsAllowRecent[slot].lastMs = millis();
+  xSemaphoreGive(gDnsAllowMutex);
+}
+
+// Forwards one query to the STA's DNS server and waits for a reply with the same ID.
+static bool dnsAllowForward(IPAddress upstream, const uint8_t *query, size_t qlen,
+                            uint8_t *resp, size_t cap, size_t &rlen) {
+  WiFiUDP up;
+  if (!up.begin(0)) return false;
+  bool ok = false;
+  if (up.beginPacket(upstream, 53) && up.write(query, qlen) == qlen && up.endPacket()) {
+    const uint32_t start = millis();
+    while ((uint32_t)(millis() - start) < DNS_ALLOW_UPSTREAM_TIMEOUT_MS) {
+      const int n = up.parsePacket();
+      if (n > 0) {
+        if ((size_t)n <= cap) {
+          const int got = up.read(resp, n);
+          if (got >= 12 && resp[0] == query[0] && resp[1] == query[1]) {
+            rlen = (size_t)got;
+            ok = true;
+            break;
+          }
+        }
+        up.flush();
+      }
+      vTaskDelay(pdMS_TO_TICKS(2));
+    }
+  }
+  up.stop();
+  return ok;
+}
+
+// Answers one query. Returns after sending exactly one response (or none for junk).
+static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
+                           const uint8_t *q, size_t qlen) {
+  char name[DNS_ALLOW_NAME_MAX + 2];
+  uint16_t qtype = 0;
+  size_t qend = 0;
+  if (!dnsAllowParseQuestionPure(q, qlen, name, sizeof(name), &qtype, &qend)) return;
+
+  bool enabled = true;
+  static char rules[DNS_ALLOW_TEXT_MAX + 1];
+  dnsAllowSnapshot(enabled, rules, sizeof(rules));
+
+  uint8_t out[512];
+  size_t olen = 0;
+  if (!dnsAllowDecisionPure(enabled, rules, name)) {
+    olen = dnsAllowBuildRcodePure(q, qlen, qend, 3, out, sizeof(out));  // NXDOMAIN
+    dnsAllowRecordBlocked(name);
+  } else {
+    const IPAddress upstream = WiFi.dnsIP(0);
+    bool forwarded = false;
+    if (WiFi.status() == WL_CONNECTED && upstream != IPAddress(0, 0, 0, 0)) {
+      forwarded = dnsAllowForward(upstream, q, qlen, out, sizeof(out), olen);
+    }
+    if (!forwarded) {
+      gDnsAllowUpstreamFail++;
+      olen = dnsAllowBuildRcodePure(q, qlen, qend, 2, out, sizeof(out));  // SERVFAIL
+    } else {
+      gDnsAllowAnsweredTotal++;
+    }
+  }
+  if (olen == 0) return;
+  udp.beginPacket(client, clientPort);
+  udp.write(out, olen);
+  udp.endPacket();
+}
+
+static void dnsAllowTask(void *) {
+  WiFiUDP udp;
+  bool bound = false;
+  for (;;) {
+    if (!bound) {
+      if (WiFi.getMode() & WIFI_MODE_AP) bound = udp.begin(53);
+      if (!bound) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
+    }
+    const int n = udp.parsePacket();
+    if (n <= 0 || n > 512) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+    uint8_t q[512];
+    const int got = udp.read(q, n);
+    IPAddress client = udp.remoteIP();
+    const uint16_t port = udp.remotePort();
+    // Only AP clients (same /24 as the soft-AP address) are served.
+    const IPAddress ap = WiFi.softAPIP();
+    if (got < 12 || client[0] != ap[0] || client[1] != ap[1] || client[2] != ap[2]) continue;
+    dnsAllowHandle(udp, client, port, q, (size_t)got);
+  }
+}
+
+// Starts the responder once. Safe to call repeatedly.
+static void dnsAllowStart() {
+  dnsAllowLockInit();
+  if (gDnsAllowTaskStarted) return;
+  gDnsAllowTaskStarted = true;
+  xTaskCreatePinnedToCore(dnsAllowTask, "dnsAllow", 8192, nullptr, 1, nullptr, 0);
+}
+
+// Tells AP clients that the AP itself is their DNS server, so the lookups reach the
+// filter instead of a cached/mobile resolver. Called after every successful AP start.
+static bool dnsAllowApplyDhcp() {
+  esp_netif_t *apNetif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  if (!apNetif) return false;
+  esp_netif_dns_info_t dns = {};
+  dns.ip.type = ESP_IPADDR_TYPE_V4;
+  dns.ip.u_addr.ip4.addr = static_cast<uint32_t>(WiFi.softAPIP());
+  esp_netif_dhcps_stop(apNetif);
+  esp_netif_set_dns_info(apNetif, ESP_NETIF_DNS_MAIN, &dns);
+  dhcps_offer_t offer = OFFER_DNS;
+  esp_netif_dhcps_option(apNetif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
+  esp_netif_dhcps_start(apNetif);
+  return true;
+}
+
+static void dnsAllowOnApStarted() {
+  dnsAllowStart();
+  if (!dnsAllowApplyDhcp()) Serial.println("[P4-CAN DNS] AP netif not found; DHCP DNS unchanged");
+  else Serial.printf("[P4-CAN DNS] allowlist active on %s:53\n", WiFi.softAPIP().toString().c_str());
+}
+
+// Setters. Return false with a short reason in `err` on invalid input.
+static bool dnsAllowSet(bool enabled, const char *text, size_t textLen, const char **err) {
+  char canon[DNS_ALLOW_TEXT_MAX + 1];
+  size_t len = 0, count = 0, rejected = 0;
+  if (!dnsAllowCanonicalizePure(text, textLen, canon, sizeof(canon), &len, &count, &rejected)) {
+    if (err) *err = "too many rules (max 64) or list too long";
+    return false;
+  }
+  if (rejected > 0) {
+    if (err) *err = "invalid rule (use example.com or *.example.com; names need two labels)";
+    return false;
+  }
+  if (enabled && count == 0) {
+    if (err) *err = "enabled allowlist needs at least one rule";
+    return false;
+  }
+  xSemaphoreTake(gDnsAllowMutex, portMAX_DELAY);
+  dnsAllowLoadLocked();
+  gDnsAllowEnabled = enabled;
+  memcpy(gDnsAllowRules, canon, len + 1);
+  xSemaphoreGive(gDnsAllowMutex);
+  Preferences p;
+  bool saved = false;
+  if (p.begin("dnsallow", false)) {
+    saved = p.putUChar("en", enabled ? 1 : 0) == sizeof(uint8_t) &&
+            p.putString("rules", String(canon)) == len;
+    p.end();
+  }
+  if (!saved && err) *err = "NVS write failed";
+  return saved;
+}
+
+static bool dnsAllowAddConnectivity(const char **err) {
+  char cur[DNS_ALLOW_TEXT_MAX + 1];
+  bool enabled = true;
+  dnsAllowSnapshot(enabled, cur, sizeof(cur));
+  String merged = String(cur);
+  if (merged.length() > 0) merged += '\n';
+  merged += DNS_ALLOW_CONNCHECK;
+  return dnsAllowSet(enabled, merged.c_str(), merged.length(), err);
+}
+
+static String dnsAllowStatusJson() {
+  bool enabled = true;
+  char rules[DNS_ALLOW_TEXT_MAX + 1];
+  DnsAllowRecent recent[DNS_ALLOW_RECENT_CAPACITY];
+  uint8_t recentCount = 0;
+  uint32_t blocked = 0, answered = 0, upstreamFail = 0;
+  xSemaphoreTake(gDnsAllowMutex, portMAX_DELAY);
+  dnsAllowLoadLocked();
+  enabled = gDnsAllowEnabled;
+  strncpy(rules, gDnsAllowRules, sizeof(rules) - 1);
+  rules[sizeof(rules) - 1] = '\0';
+  recentCount = gDnsAllowRecentCount;
+  memcpy(recent, gDnsAllowRecent, sizeof(recent));
+  blocked = gDnsAllowBlockedTotal;
+  answered = gDnsAllowAnsweredTotal;
+  upstreamFail = gDnsAllowUpstreamFail;
+  xSemaphoreGive(gDnsAllowMutex);
+
+  size_t ruleCount = 0;
+  for (const char *p = rules; *p; ++p) if (*p == '\n') ++ruleCount;
+  if (rules[0]) ++ruleCount;
+
+  String j = "{\"ok\":true,\"enabled\":";
+  j += enabled ? "true" : "false";
+  j += ",\"ruleCount\":"; j += String((unsigned)ruleCount);
+  j += ",\"rules\":\"";
+  for (const char *c = rules; *c; ++c) {  // rules hold [a-z0-9.*-] and newlines only
+    if (*c == '\n') j += "\\n"; else j += *c;
+  }
+  j += "\"";
+  j += ",\"blockedTotal\":"; j += String((unsigned)blocked);
+  j += ",\"answeredTotal\":"; j += String((unsigned)answered);
+  j += ",\"upstreamFail\":"; j += String((unsigned)upstreamFail);
+  j += ",\"recentBlocked\":[";
+  for (uint8_t i = 0; i < recentCount; ++i) {
+    if (i) j += ',';
+    j += "{\"domain\":\""; j += String(recent[i].domain);
+    j += "\",\"count\":"; j += String((unsigned)recent[i].count); j += '}';
+  }
+  j += "]}";
+  return j;
+}

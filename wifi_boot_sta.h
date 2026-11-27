@@ -9,8 +9,10 @@
 // Runtime: wifiBootStaService() runs from the web task. It reconnects with the
 // 5/15/60 s backoff in wifi_client_pure.h and starts the AP if the link stays down
 // for WIFI_CLIENT_AP_FALLBACK_MS. The AP is kept once it is up.
+#ifndef WIFI_BOOT_STA_SSID
 #if __has_include("wifi_boot_credentials.h")
 #include "wifi_boot_credentials.h"
+#endif
 #endif
 #ifndef WIFI_BOOT_STA_SSID
 #define WIFI_BOOT_STA_SSID ""
@@ -91,12 +93,45 @@ static bool wifiBootStaTryConnect() {
 }
 
 // Called from the web task about every WIFI_BOOT_STA_SERVICE_PERIOD_MS.
+// Keeps NAT (NAPT) on the SoftAP only while the STA uplink is up, so AP clients
+// reach the internet through the STA. Retried on failure, logged on change only.
+static bool wifiBootStaNaptOn = false;
+static uint32_t wifiBootStaNaptRetryMs = 0;
+static void wifiBootStaUpdateNapt(bool want, uint32_t now) {
+  if (want == wifiBootStaNaptOn) return;
+  // Only failures back off; a change in link state is applied on the next tick.
+  if ((uint32_t)(now - wifiBootStaNaptRetryMs) < WIFI_BOOT_STA_AP_RETRY_MS) return;
+  if (!WiFi.AP.enableNAPT(want)) {
+    wifiBootStaNaptRetryMs = now;
+    Serial.printf("[P4-CAN WiFi] NAPT %s failed; retrying\n", want ? "enable" : "disable");
+    return;
+  }
+  wifiBootStaNaptOn = want;
+  Serial.printf("[P4-CAN WiFi] NAPT %s\n", want ? "on" : "off");
+}
+
+// Called from the web task about every WIFI_BOOT_STA_SERVICE_PERIOD_MS.
+// AP+STA: the AP is kept up alongside the STA uplink, both when STA is connected
+// and when it is down (fallback), and is retried if it failed to start.
 static void wifiBootStaService() {
   if (!wifiBootStaConfigured() || !wifiBootStaHostedReady()) return;
   const uint32_t now = millis();
   const bool linkUp = (WiFi.status() == WL_CONNECTED);
   wifiBootStaConnected = linkUp;
   if (wifiClientSyncLinkPure(wifiBootStaPolicy, linkUp, now)) wifiBootStaDownSinceMs = now;
+
+  const bool apUpNow = wifiBootStaApUp();
+  if (apUpNow) wifiBootStaApFallbackStarted = true;
+  const bool apDue = !apUpNow &&
+      (linkUp || wifiClientApFallbackDuePure(false, true, wifiBootStaDownSinceMs, now,
+                                             WIFI_CLIENT_AP_FALLBACK_MS));
+  if (apDue && (uint32_t)(now - wifiBootStaApRetryMs) >= WIFI_BOOT_STA_AP_RETRY_MS) {
+    wifiBootStaApRetryMs = now;
+    Serial.println(linkUp ? "[P4-CAN WiFi] STA up; starting AP" : "[P4-CAN WiFi] STA link down; starting AP fallback");
+    if (wifiBootStaEnsureAp()) wifiBootStaApFallbackStarted = true;
+  }
+  wifiBootStaUpdateNapt(linkUp && wifiBootStaApUp(), now);
+
   if (linkUp) return;
 
   if (wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTING &&
@@ -107,13 +142,4 @@ static void wifiBootStaService() {
   }
   if (wifiClientBeginAttemptPure(wifiBootStaPolicy, now, false)) wifiBootStaBeginJoin(now);
 
-  const bool apUp = wifiBootStaApUp();
-  if (apUp) wifiBootStaApFallbackStarted = true;
-  if (!apUp && wifiClientApFallbackDuePure(false, true, wifiBootStaDownSinceMs, now,
-                                           WIFI_CLIENT_AP_FALLBACK_MS) &&
-      (uint32_t)(now - wifiBootStaApRetryMs) >= WIFI_BOOT_STA_AP_RETRY_MS) {
-    wifiBootStaApRetryMs = now;
-    Serial.println("[P4-CAN WiFi] STA link down; starting AP fallback");
-    if (wifiBootStaEnsureAp()) wifiBootStaApFallbackStarted = true;
-  }
 }

@@ -21,6 +21,7 @@ static bool g_linkUp = false;    // STA associated
 static bool g_joinPending = false;
 static uint32_t g_joinFrom = 0;
 static int g_mode = 0;
+static bool g_napt = false;
 static bool g_autoReconnect = true;
 static std::vector<uint32_t> g_begins;
 static std::vector<uint32_t> g_apStarts;
@@ -37,6 +38,8 @@ struct FakeSerial {
 } Serial;
 
 struct FakeWiFi {
+  // Fake SoftAP NAT switch; records the last requested state.
+  struct { bool enableNAPT(bool on) { g_napt = on; return true; } } AP;
   bool mode(int m) { g_mode = m; return true; }
   int getMode() const { return g_mode; }
   void setAutoReconnect(bool v) { g_autoReconnect = v; }
@@ -95,6 +98,9 @@ static void resetAll(bool hotspotOn) {
   wifiBootStaDownSinceMs = 0;
   wifiBootStaApRetryMs = 0;
   wifiBootStaApFallbackStarted = false;
+  wifiBootStaNaptOn = false;
+  wifiBootStaNaptRetryMs = 0;
+  g_napt = false;
 }
 
 static void setHotspot(bool on) {
@@ -123,6 +129,19 @@ static void testBootJoinSucceeds() {
   // Connected: the service must not start any join.
   runUntil(10000);
   assert(g_begins.size() == 1);
+}
+
+// STA up: the AP runs alongside it and NAT is on; the uplink drop turns NAT off.
+static void testApStaWithNat() {
+  resetAll(true);
+  assert(wifiBootStaTryConnect());
+  runUntil(6000);  // first AP start is due once the 5 s retry gap has passed
+  assert(g_apUp && g_mode == WIFI_AP_STA);  // AP+STA while the uplink is up
+  assert(g_linkUp && g_napt);
+  setHotspot(false);
+  runUntil(g_now + 500);
+  assert(!g_napt);  // no uplink, no NAT
+  assert(g_apUp);   // the AP stays up through the drop
 }
 
 // Boot join ok, then hotspot off: backoff reconnects, AP after 30 s, STA recovers.
@@ -218,6 +237,7 @@ static void testHostedNotReadyIsInert() {
 int main() {
   testBootJoinSucceeds();
   testRuntimeDropAndApFallback();
+  testApStaWithNat();
   testBootFailureKeepsSingleAp();
   testApStartRetryGate();
   testHostedNotReadyIsInert();
