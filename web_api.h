@@ -1,4 +1,5 @@
 #include "r79_timing_web.h"
+#include "wifi_boot_sta.h"
 #pragma once
 #include "can_error_diag_macros.h"
 #include <stdarg.h>
@@ -2277,6 +2278,14 @@ static void wifiApBootStart() {
         (unsigned long)p4NetworkHostVersion[0], (unsigned long)p4NetworkHostVersion[1],
         (unsigned long)p4NetworkHostVersion[2], (unsigned long)p4NetworkSlaveVersion[0],
         (unsigned long)p4NetworkSlaveVersion[1], (unsigned long)p4NetworkSlaveVersion[2]);
+    if (wifiBootStaTryConnect()) {
+      Serial.printf("[P4-CAN WiFi] STA connected, IP %s; AP not started\n", WiFi.localIP().toString().c_str());
+      // Admission gate for BLE; the web task sees wifiBootStaConnected and skips AP startup.
+      __atomic_store_n(&p4NetworkApStarted, true, __ATOMIC_RELEASE);
+      return;
+    }
+    // STA not found or failed: fall back to the AP exactly as before.
+    WiFi.mode(WIFI_AP);
     String ssid, password;
     wifiApLoadConfig(ssid, password);
     ready = wifiApActivate(ssid, password, true);
@@ -2815,6 +2824,7 @@ static String researchCaptureStatsToJson() {
   uint32_t contRemainingMs;
   uint8_t contSeconds;
   uint8_t contLastStop;
+  uint16_t seenIds;
   bool psram;
   char labels[RESEARCH_CAPTURE_LABEL_SLOTS][RESEARCH_CAPTURE_LABEL_BYTES] = {};
   char currentLabel[RESEARCH_CAPTURE_LABEL_BYTES] = {};
@@ -2871,6 +2881,7 @@ static String researchCaptureStatsToJson() {
   contRemainingMs = researchContinuousRemainingMsPure(researchCaptureContinuous, (uint32_t)millis());
   contSeconds = researchCaptureContinuousSeconds;
   contLastStop = researchCaptureContinuousLastStop;
+  seenIds = researchCaptureSeenIds;
   if (researchCaptureLatest) {
     lane239 = researchCaptureLatest[researchCaptureStateIndex(RESEARCH_CAPTURE_BUS_PARTY, 0x239)];
     alc399 = researchCaptureLatest[researchCaptureStateIndex(RESEARCH_CAPTURE_BUS_PARTY, 0x399)];
@@ -2976,6 +2987,7 @@ static String researchCaptureStatsToJson() {
   jw.u32("capacity", (uint32_t)(effectiveCapacity));
   jw.u32("maxSegments", (uint32_t)(effectiveMaxSegments));
   jw.u32("knownIds", (uint32_t)(knownIds));
+  jw.u32("rawSeenIds", (uint32_t)(seenIds));
   jw.u32("preSnapshotsReady", (uint32_t)(preValid));
   jw.u32("preSnapshotSlots", (uint32_t)(RESEARCH_CAPTURE_PRE_SLOT_COUNT));
   jw.u32("lastPreSnapshotsCopied", (uint32_t)(lastPre));
@@ -3311,7 +3323,8 @@ static void httpResearchCaptureCsv() {
       for (uint32_t i = 0; i < meta.rawFrameCount; i++) {
         const ResearchCaptureRawEntry e = archive[meta.rawStartIndex + i];
         const int32_t rel = (int32_t)(e.timestampMs - meta.triggerMs);
-        const char *phase = rel < 0 ? "RAW_PRE" : (rel == 0 ? "RAW_TRIGGER_MS" : "RAW_POST");
+        const char *phase = meta.continuous ? "CONTINUOUS"
+            : (rel < 0 ? "RAW_PRE" : (rel == 0 ? "RAW_TRIGGER_MS" : "RAW_POST"));
         const char *physicalBus = researchCapturePhysicalBusName(e.bus);
         const char *busRole = researchCaptureProfileBusName(e.bus);
         const char *source = "RX";
@@ -6601,7 +6614,7 @@ static void httpResetRuntimeStats() {
 
 static void webTask(void *arg) {
   P4CAN_SERIAL_PRINTLN("WiFi: Starting AP...");
-  while (!p4NetworkAllowsBle()) {
+  while (!wifiBootStaConnected && !p4NetworkAllowsBle()) {
     if (p4NetworkBeginWifi()) {
       String ssid, password;
       wifiApLoadConfig(ssid, password);

@@ -204,6 +204,10 @@ static volatile uint32_t researchCaptureCount = 0;
 static volatile uint16_t researchCaptureSegment = 0;
 static volatile uint16_t researchCaptureCompletedSegments = 0;
 static volatile uint16_t researchCaptureKnownIds = 0;
+// Every (bus, id) seen since reset, for the RAW-mode "IDs seen" counter. knownIds only
+// tracks the RAW latest set (party 0x239/0x399), so it cannot report the real count.
+static uint8_t researchCaptureSeenBits[((RESEARCH_CAPTURE_BUS_EXTRA + 1) * RESEARCH_CAPTURE_IDS_PER_BUS) / 8] = {};
+static volatile uint16_t researchCaptureSeenIds = 0;
 static volatile uint8_t researchCaptureState = RESEARCH_CAPTURE_READY;
 static volatile uint8_t researchCaptureCurrentLabelSlot = RESEARCH_CAPTURE_LABEL_NONE;
 static volatile uint8_t researchCaptureLastLabelSlot = RESEARCH_CAPTURE_LABEL_NONE;
@@ -1539,6 +1543,15 @@ static void researchCaptureObserve(uint8_t bus, uint16_t id, uint8_t dlc, const 
   // Timestamp under the capture lock so Party/VH task preemption cannot append
   // out-of-order RAW entries and violate the copy planner's chronology.
   const uint32_t now = (uint32_t)millis();
+  {
+    // stateIdx = bus * 2048 + id; bus was bounded by the early return above.
+    const uint8_t mask = (uint8_t)(1u << (stateIdx & 7u));
+    uint8_t &seenByte = researchCaptureSeenBits[stateIdx >> 3];
+    if (!(seenByte & mask)) {
+      seenByte |= mask;
+      researchCaptureSeenIds++;
+    }
+  }
   const bool researchCaptureRawTracksLatest = !researchCaptureModeIsRaw(researchCaptureMode) ||
       researchCaptureMode == RESEARCH_CAPTURE_MODE_ULC_CONFIRM ||
       (bus == RESEARCH_CAPTURE_BUS_PARTY && (id == 0x239 || id == 0x399));
@@ -1618,6 +1631,8 @@ static void researchCaptureResetOwned(bool configOwner) {
   researchCaptureRawPostDeadlineMs = 0;
   researchCaptureRawEvicted = 0;
   researchCaptureRawTriggered = false;
+  memset(researchCaptureSeenBits, 0, sizeof(researchCaptureSeenBits));
+  researchCaptureSeenIds = 0;
   researchCaptureContinuous = researchContinuousIdlePure();
   researchCaptureContinuousUserStop = false;
   researchCaptureContinuousLastStop = RESEARCH_CONTINUOUS_RUNNING;
