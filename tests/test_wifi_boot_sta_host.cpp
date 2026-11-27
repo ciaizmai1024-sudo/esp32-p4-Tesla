@@ -312,7 +312,27 @@ static void testQueuedCommandsApplyInOrderAfterSettle() {
   assert(wifiBootStaCommands.count == 0);
 }
 
+// P0-02: the AP recycle and STA change share one settle point; a shorter request never shortens it.
+static void testSettleKeepsLatestDeadline() {
+  resetAll(true);
+  g_applied.clear();
+  wifiBootStaCommands = NetCommandQueue();
+  wifiBootStaCommandNotBeforeMs = 0;
+  wifiBootStaCommandSettle(g_now + 450);
+  wifiBootStaCommandSettle(g_now + 150);
+  assert(wifiBootStaCommandNotBeforeMs == g_now + 450);
+  assert(netCommandSubmit(wifiBootStaCommands, NET_CMD_APPLY_AP_CONFIG, 1, 0) == NET_CMD_ACCEPTED);
+  assert(netCommandSubmit(wifiBootStaCommands, NET_CMD_APPLY_AP_CONFIG, 2, 0) == NET_CMD_COALESCED);
+  g_now += 300;
+  wifiBootStaService();
+  assert(g_applied.empty());
+  g_now += 150;
+  wifiBootStaService();
+  assert(g_applied.size() == 1 && g_applied[0] == NET_CMD_APPLY_AP_CONFIG);
+}
+
 int main() {
+  testSettleKeepsLatestDeadline();
   testQueuedCommandsApplyInOrderAfterSettle();
   testApRestartReappliesNat();
   testRequestJoinIsNonBlocking();

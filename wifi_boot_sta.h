@@ -165,7 +165,12 @@ static void wifiBootStaUpdateNapt(bool want, bool apUp, uint32_t now) {
 // later service tick, after the HTTP response has had time to leave.
 static NetCommandQueue wifiBootStaCommands;
 static uint32_t wifiBootStaCommandNotBeforeMs = 0;
+[[maybe_unused]] static uint32_t wifiBootStaCommandSeq = 0;  // submitter ids (web_api.h)
 static void wifiBootStaApplyCommand(const NetCommand &cmd);  // defined in web_api.h
+// Commands share one settle point; a later, shorter request must not shorten it.
+static void wifiBootStaCommandSettle(uint32_t until) {
+  if ((int32_t)(until - wifiBootStaCommandNotBeforeMs) > 0) wifiBootStaCommandNotBeforeMs = until;
+}
 static void wifiBootStaDrainCommands(uint32_t now) {
   if ((int32_t)(now - wifiBootStaCommandNotBeforeMs) < 0) return;
   NetCommand cmd;

@@ -2462,18 +2462,22 @@ static void httpWifiApply() {
   const bool changed = (ssid != wifiApActiveSsid) || (password != wifiApActivePassword);
   String resp = String("{\"ok\":true,\"reconnecting\":") + (changed ? "true" : "false") +
                 ",\"ssid\":\"" + wifiApJsonEscape(ssid) + "\"}";
+  if (changed) {
+    // Queue a SoftAP recycle. The owner reloads the saved config when it applies,
+    // so no credentials are queued and repeated requests coalesce.
+    const NetCommandResult queued = netCommandSubmit(wifiBootStaCommands,
+        NET_CMD_APPLY_AP_CONFIG, ++wifiBootStaCommandSeq, 0);
+    if (queued == NET_CMD_REJECTED_FULL) {
+      server.send(503, "application/json", "{\"ok\":false,\"error\":\"network command queue full, retry\"}");
+      return;
+    }
+    // Only the SoftAP is recycled. Allow the response to leave first.
+    wifiBootStaCommandSettle(millis() + 450);
+  }
   server.sendHeader("Connection", "close");
   server.send(200, "application/json", resp);
-  if (!changed) return;
-
-  // Only the SoftAP is recycled. CAN, BLE and the MCU remain running.
-  delay(450);  // allow the HTTP response to leave before the client is dropped
-  const bool ok = wifiApActivate(ssid, password, true);
-  P4CAN_SERIAL_PRINTF("WiFi: AP config apply %s · SSID=%s IP=%s\n",
-                ok ? "OK" : "FAILED", wifiApActiveSsid.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
-static uint32_t wifiBootStaCommandSeq = 0;
 // Applies one queued uplink change. Runs in the network owner's service tick.
 static void wifiBootStaApplyCommand(const NetCommand &cmd) {
   if (cmd.type == NET_CMD_STA_DISABLE) {
@@ -2495,6 +2499,15 @@ static void wifiBootStaApplyCommand(const NetCommand &cmd) {
   if (cmd.type == NET_CMD_STA_ENABLE) {
     WiFi.mode(WIFI_AP_STA);
     wifiBootStaRequestJoin();
+    return;
+  }
+  if (cmd.type == NET_CMD_APPLY_AP_CONFIG) {
+    // CAN, BLE and the MCU keep running; only the SoftAP is recycled.
+    String ssid, password;
+    wifiApLoadConfig(ssid, password);
+    const bool ok = wifiApActivate(ssid, password, true);
+    P4CAN_SERIAL_PRINTF("WiFi: AP config apply %s · SSID=%s IP=%s\n",
+                  ok ? "OK" : "FAILED", wifiApActiveSsid.c_str(), WiFi.softAPIP().toString().c_str());
   }
 }
 
@@ -2534,7 +2547,7 @@ static void httpWifiStaApply() {
     server.send(503, "application/json", "{\"ok\":false,\"error\":\"network command queue full, retry\"}");
     return;
   }
-  wifiBootStaCommandNotBeforeMs = millis() + 150;
+  wifiBootStaCommandSettle(millis() + 150);
   server.sendHeader("Connection", "close");
   server.send(200, "application/json", wifiApStatusJson());
 }
