@@ -3,6 +3,7 @@
 // through the STA uplink; everything else gets NXDOMAIN. Policy and wire helpers live in
 // dns_allowlist_pure.h. Enforcement is DNS-only: hardcoded IPs and DoH are not covered.
 #include "dns_allowlist_pure.h"
+#include "dns_tx_pure.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -111,35 +112,90 @@ static void dnsAllowRecordBlocked(const char *domain) {
   dnsAllowUnlock();
 }
 
-// Forwards one query to the STA's DNS server and waits for a reply with the same ID.
-static bool dnsAllowForward(IPAddress upstream, const uint8_t *query, size_t qlen,
-                            uint8_t *resp, size_t cap, size_t &rlen) {
-  WiFiUDP up;
-  if (!up.begin(0)) return false;
-  bool ok = false;
-  if (up.beginPacket(upstream, 53) && up.write(query, qlen) == qlen && up.endPacket()) {
-    const uint32_t start = millis();
-    while ((uint32_t)(millis() - start) < DNS_ALLOW_UPSTREAM_TIMEOUT_MS) {
-      const int n = up.parsePacket();
-      if (n > 0) {
-        if ((size_t)n <= cap) {
-          const int got = up.read(resp, n);
-          if (got >= 12 && resp[0] == query[0] && resp[1] == query[1]) {
-            rlen = (size_t)got;
-            ok = true;
-            break;
-          }
-        }
-        up.flush();
-      }
-      vTaskDelay(pdMS_TO_TICKS(2));
-    }
+// ── Forwarding (P0-08) ─────────────────────────────────────────────
+// One upstream socket and a pending-transaction table replace the old
+// per-query socket and blocking wait. The responder never waits for upstream:
+// queries are sent, replies are matched by ID and question, and unanswered
+// entries get SERVFAIL at their deadline.
+static WiFiUDP gDnsUp;
+static bool gDnsUpOpen = false;
+static DnsTxTable gDnsTx;
+
+// Sends one client query upstream. Returns true when the reply will be delivered
+// later by dnsAllowPumpUpstream(). Returns false when the query cannot be forwarded.
+static bool dnsAllowForwardAsync(IPAddress upstream, const uint8_t *q, size_t qlen,
+                                 const char *name, uint16_t qtype, IPAddress client, uint16_t clientPort) {
+  if (!gDnsUpOpen) gDnsUpOpen = gDnsUp.begin(0);
+  if (!gDnsUpOpen) return false;
+  const uint16_t clientId = (uint16_t)((q[0] << 8) | q[1]);
+  const uint16_t txid = (uint16_t)esp_random();
+  const uint32_t deadline = millis() + DNS_ALLOW_UPSTREAM_TIMEOUT_MS;
+  const int slot = dnsTxAllocate(gDnsTx, (uint32_t)client, clientPort, clientId, name, qtype, txid, deadline);
+  if (slot < 0) return false;
+  uint8_t fwd[512];
+  memcpy(fwd, q, qlen);
+  fwd[0] = (uint8_t)(txid >> 8);
+  fwd[1] = (uint8_t)(txid & 0xFF);
+  const bool sent = gDnsUp.beginPacket(upstream, 53) && gDnsUp.write(fwd, qlen) == qlen && gDnsUp.endPacket();
+  if (!sent) {
+    // Reopen the upstream socket on the next query; a stale socket must not stick.
+    dnsTxRelease(gDnsTx, slot);
+    gDnsUp.stop();
+    gDnsUpOpen = false;
+    return false;
   }
-  up.stop();
-  return ok;
+  return true;
 }
 
-// Answers one query. Returns after sending exactly one response (or none for junk).
+// Delivers upstream replies whose ID and question match a pending client query.
+// Bounded work per call so client traffic is never starved.
+static void dnsAllowPumpUpstream(WiFiUDP &udp) {
+  if (!gDnsUpOpen) return;
+  const IPAddress upstream = WiFi.dnsIP(0);
+  for (uint8_t budget = 0; budget < 4; ++budget) {
+    const int n = gDnsUp.parsePacket();
+    if (n <= 0) return;
+    uint8_t resp[512];
+    const IPAddress src = gDnsUp.remoteIP();
+    const uint16_t srcPort = gDnsUp.remotePort();
+    const int got = (n <= (int)sizeof(resp)) ? gDnsUp.read(resp, n) : 0;
+    gDnsUp.flush();
+    if (got < 12 || src != upstream || srcPort != 53) continue;
+    char name[DNS_ALLOW_NAME_MAX + 2];
+    uint16_t qtype = 0;
+    if (!dnsTxParseReplyQuestion(resp, (size_t)got, name, sizeof(name), &qtype)) continue;
+    const uint16_t txid = (uint16_t)((resp[0] << 8) | resp[1]);
+    const int slot = dnsTxFindReply(gDnsTx, txid, name, qtype);
+    if (slot < 0) continue;
+    const DnsTxEntry e = gDnsTx.e[slot];
+    dnsTxRelease(gDnsTx, slot);
+    resp[0] = (uint8_t)(e.clientId >> 8);
+    resp[1] = (uint8_t)(e.clientId & 0xFF);
+    udp.beginPacket(IPAddress((uint32_t)e.clientAddr), e.clientPort);
+    udp.write(resp, (size_t)got);
+    udp.endPacket();
+    gDnsAllowAnsweredTotal++;
+  }
+}
+
+// Answers SERVFAIL for every pending query past its deadline.
+static void dnsAllowExpirePending(WiFiUDP &udp) {
+  int slot;
+  while ((slot = dnsTxNextExpired(gDnsTx, millis())) >= 0) {
+    const DnsTxEntry e = gDnsTx.e[slot];
+    dnsTxRelease(gDnsTx, slot);
+    uint8_t out[512];
+    const size_t olen = dnsTxBuildServfail(e.clientId, e.qname, e.qtype, out, sizeof(out));
+    gDnsAllowUpstreamFail++;
+    if (olen == 0) continue;
+    udp.beginPacket(IPAddress((uint32_t)e.clientAddr), e.clientPort);
+    udp.write(out, olen);
+    udp.endPacket();
+  }
+}
+
+// Answers one client query. Local answers (NXDOMAIN, SERVFAIL) are sent here;
+// forwarded queries are answered later from the pump.
 static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
                            const uint8_t *q, size_t qlen) {
   char name[DNS_ALLOW_NAME_MAX + 2];
@@ -159,16 +215,12 @@ static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
     dnsAllowRecordBlocked(name);
   } else {
     const IPAddress upstream = WiFi.dnsIP(0);
-    bool forwarded = false;
-    if (WiFi.status() == WL_CONNECTED && upstream != IPAddress(0, 0, 0, 0)) {
-      forwarded = dnsAllowForward(upstream, q, qlen, out, sizeof(out), olen);
+    if (WiFi.status() == WL_CONNECTED && upstream != IPAddress(0, 0, 0, 0) &&
+        dnsAllowForwardAsync(upstream, q, qlen, name, qtype, client, clientPort)) {
+      return;  // answered by dnsAllowPumpUpstream() or dnsAllowExpirePending()
     }
-    if (!forwarded) {
-      gDnsAllowUpstreamFail++;
-      olen = dnsAllowBuildRcodePure(q, qlen, qend, 2, out, sizeof(out));  // SERVFAIL
-    } else {
-      gDnsAllowAnsweredTotal++;
-    }
+    gDnsAllowUpstreamFail++;
+    olen = dnsAllowBuildRcodePure(q, qlen, qend, 2, out, sizeof(out));  // SERVFAIL
   }
   if (olen == 0) return;
   udp.beginPacket(client, clientPort);
@@ -184,8 +236,11 @@ static void dnsAllowTask(void *) {
       if (WiFi.getMode() & WIFI_MODE_AP) bound = udp.begin(53);
       if (!bound) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
     }
+    // Upstream replies and deadlines first, so answers are not held behind new queries.
+    dnsAllowPumpUpstream(udp);
+    dnsAllowExpirePending(udp);
     const int n = udp.parsePacket();
-    if (n <= 0 || n > 512) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+    if (n <= 0 || n > 512) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
     uint8_t q[512];
     const int got = udp.read(q, n);
     IPAddress client = udp.remoteIP();
@@ -319,6 +374,10 @@ static String dnsAllowDiagJson() {
   j += ",\"staConnected\":"; j += (WiFi.status() == WL_CONNECTED) ? "true" : "false";
   j += ",\"staIp\":\""; j += WiFi.localIP().toString(); j += "\"";
   j += ",\"responderStarted\":"; j += gDnsAllowTaskStarted ? "true" : "false";
+  j += ",\"upstreamInFlight\":"; j += String((unsigned)dnsTxInFlight(gDnsTx));
+  j += ",\"upstreamTimeouts\":"; j += String((unsigned)gDnsTx.timeouts);
+  j += ",\"upstreamMismatched\":"; j += String((unsigned)gDnsTx.mismatched);
+  j += ",\"upstreamFull\":"; j += String((unsigned)gDnsTx.full);
   esp_netif_t *apNetif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
   j += ",\"apNetif\":"; j += apNetif ? "true" : "false";
   const char *dhcp = "unknown";
