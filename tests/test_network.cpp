@@ -58,5 +58,12 @@ int main(){
  addressOk=true;apOk=false;assert(!p4NetworkStartAp("saved-network","saved-password"));
  assert(p4NetworkPhase==P4_NET_AP_FAILED&&!p4NetworkAllowsBle());
  apOk=true;assert(p4NetworkStartAp("saved-network","saved-password")&&p4NetworkAllowsBle());
+ // P0-01: AP_STOP clears the gate while mode and IP still look valid.
+ assert(p4NetworkApHealthy(true,true));
+ __atomic_store_n(&p4NetworkApStarted,false,__ATOMIC_RELEASE);
+ assert(!p4NetworkApHealthy(true,true)&&!p4NetworkAllowsBle());
+ assert(p4NetworkStartAp("saved-network","saved-password"));
+ assert(!p4NetworkApHealthy(false,true)&&!p4NetworkApHealthy(true,false));
+ assert(p4NetworkStartAp("saved-network","saved-password")&&p4NetworkApHealthy(true,true));
  puts("PASS: reference Hosted sequence, GPIO6 input, fixed IP, all failure stages, retries, preserved credentials and BLE admission");
 }

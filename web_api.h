@@ -2275,9 +2275,10 @@ static bool wifiBootStaHostedReady() { return p4NetworkWifiStarted; }
 static bool wifiBootStaApUp() {
   const bool modeHasAp = (WiFi.getMode() & WIFI_MODE_AP) != 0;
   const bool hasAddress = WiFi.softAPIP() != IPAddress(0, 0, 0, 0);
-  const bool up = p4NetworkPhase == P4_NET_READY && modeHasAp && hasAddress;
-  if (!up && __atomic_load_n(&p4NetworkApStarted, __ATOMIC_ACQUIRE)) {
-    p4NetworkMarkApDown();
+  const bool wasStarted = __atomic_load_n(&p4NetworkApStarted, __ATOMIC_ACQUIRE);
+  // p4NetworkApHealthy() also requires the AP_START/AP_STOP event state.
+  const bool up = p4NetworkApHealthy(modeHasAp, hasAddress);
+  if (!up && wasStarted) {
     Serial.println("[P4-CAN WiFi] AP health check failed; scheduling restart");
   }
   return up;

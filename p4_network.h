@@ -101,6 +101,16 @@ static void p4NetworkMarkApDown() {
   __atomic_store_n(&p4NetworkApStarted, false, __ATOMIC_RELEASE);
 }
 
+// AP health is the conjunction of the event-driven admission gate, the
+// lifecycle phase and the live mode/address facts. An AP_STOP event clears the
+// gate even when the stale mode and IP still look valid.
+static bool p4NetworkApHealthy(bool modeHasAp, bool hasAddress) {
+  const bool up = __atomic_load_n(&p4NetworkApStarted, __ATOMIC_ACQUIRE) &&
+                  p4NetworkPhase == P4_NET_READY && modeHasAp && hasAddress;
+  if (!up) __atomic_store_n(&p4NetworkApStarted, false, __ATOMIC_RELEASE);
+  return up;
+}
+
 static bool p4NetworkAllowsBle() {
   return __atomic_load_n(&p4NetworkApStarted, __ATOMIC_ACQUIRE) &&
          !p4NetworkStaOwnsRadio();
