@@ -6664,6 +6664,10 @@ static void httpDnsAllowlistSet() {
   server.send(200, "application/json", dnsAllowStatusJson());
 }
 
+static void httpDnsAllowlistDiag() {
+  server.send(200, "application/json", dnsAllowDiagJson());
+}
+
 static void httpDnsAllowlistReset() {
   const char *err = nullptr;
   if (!dnsAllowSet(true, DNS_ALLOW_NAV_DEFAULT, sizeof(DNS_ALLOW_NAV_DEFAULT) - 1, &err)) {
@@ -6719,6 +6723,7 @@ static void webTask(void *arg) {
   server.on("/api/dns/allowlist", HTTP_POST, httpDnsAllowlistSet);
   server.on("/api/dns/allowlist/reset", HTTP_POST, httpDnsAllowlistReset);
   server.on("/api/dns/allowlist/connectivity", HTTP_POST, httpDnsAllowlistConnectivity);
+  server.on("/api/dns/diag", HTTP_GET, httpDnsAllowlistDiag);
   server.on("/update", HTTP_POST, httpOtaFinish, httpOtaUpload);
 
   if (!vehicleProfileSetupMode && !vehicleProfileNvsError) {

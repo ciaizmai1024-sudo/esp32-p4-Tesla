@@ -191,26 +191,12 @@ static void dnsAllowStart() {
   xTaskCreatePinnedToCore(dnsAllowTask, "dnsAllow", 8192, nullptr, 1, nullptr, 0);
 }
 
-// Tells AP clients that the AP itself is their DNS server, so the lookups reach the
-// filter instead of a cached/mobile resolver. Called after every successful AP start.
-static bool dnsAllowApplyDhcp() {
-  esp_netif_t *apNetif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
-  if (!apNetif) return false;
-  esp_netif_dns_info_t dns = {};
-  dns.ip.type = ESP_IPADDR_TYPE_V4;
-  dns.ip.u_addr.ip4.addr = static_cast<uint32_t>(WiFi.softAPIP());
-  esp_netif_dhcps_stop(apNetif);
-  esp_netif_set_dns_info(apNetif, ESP_NETIF_DNS_MAIN, &dns);
-  dhcps_offer_t offer = OFFER_DNS;
-  esp_netif_dhcps_option(apNetif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
-  esp_netif_dhcps_start(apNetif);
-  return true;
-}
-
+// DHCP is deliberately NOT touched here. Stopping and reconfiguring the soft-AP DHCP
+// server on every AP start broke client address assignment on hardware. Clients that
+// should use the filter set their DNS to the AP address manually.
 static void dnsAllowOnApStarted() {
   dnsAllowStart();
-  if (!dnsAllowApplyDhcp()) Serial.println("[P4-CAN DNS] AP netif not found; DHCP DNS unchanged");
-  else Serial.printf("[P4-CAN DNS] allowlist active on %s:53\n", WiFi.softAPIP().toString().c_str());
+  Serial.printf("[P4-CAN DNS] responder on %s:53 (DHCP unchanged)\n", WiFi.softAPIP().toString().c_str());
 }
 
 // Setters. Return false with a short reason in `err` on invalid input.
@@ -295,5 +281,26 @@ static String dnsAllowStatusJson() {
     j += "\",\"count\":"; j += String((unsigned)recent[i].count); j += '}';
   }
   j += "]}";
+  return j;
+}
+
+// Read-only diagnostics for browser/curl use (no serial needed).
+static String dnsAllowDiagJson() {
+  String j = "{\"ok\":true,\"wifiMode\":"; j += String((int)WiFi.getMode());
+  j += ",\"apIp\":\""; j += WiFi.softAPIP().toString(); j += "\"";
+  j += ",\"apClients\":"; j += String((int)WiFi.softAPgetStationNum());
+  j += ",\"staConnected\":"; j += (WiFi.status() == WL_CONNECTED) ? "true" : "false";
+  j += ",\"staIp\":\""; j += WiFi.localIP().toString(); j += "\"";
+  j += ",\"responderStarted\":"; j += gDnsAllowTaskStarted ? "true" : "false";
+  esp_netif_t *apNetif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  j += ",\"apNetif\":"; j += apNetif ? "true" : "false";
+  const char *dhcp = "unknown";
+  if (apNetif) {
+    esp_netif_dhcp_status_t st = ESP_NETIF_DHCP_INIT;
+    if (esp_netif_dhcps_get_status(apNetif, &st) == ESP_OK) {
+      dhcp = (st == ESP_NETIF_DHCP_STARTED) ? "started" : (st == ESP_NETIF_DHCP_STOPPED) ? "stopped" : "init";
+    }
+  }
+  j += ",\"dhcpServer\":\""; j += dhcp; j += "\"}";
   return j;
 }
