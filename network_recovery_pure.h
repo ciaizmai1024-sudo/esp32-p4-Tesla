@@ -4,11 +4,12 @@
 // Tiered network recovery policy (P0-09, pure logic; no hardware access).
 //
 // Each fault domain maps to the smallest action that addresses it. Actions are
-// rate limited per domain (exponential backoff on repeated failure). Disruptive
-// actions (AP, DHCP and Hosted restarts) also share a global budget per window,
-// which stops restart storms. Uplink reconnects and DNS socket rebinds are not
-// disruptive and are never held by the budget, so a returning hotspot is joined
-// promptly. Whole-device reboot (L5) is not representable here: never automatic.
+// rate limited per domain (exponential backoff on repeated failure). DHCP and
+// Hosted restarts also share a global budget per window, which stops restart
+// storms. AP restarts, uplink reconnects and DNS socket rebinds are never held by
+// the budget: the AP is the management network, and refusing to restore it for
+// ten minutes is worse than a restart storm that the per-domain backoff already
+// limits. Whole-device reboot (L5) is not representable here: never automatic.
 //
 // Policy: a DNS fault never restarts the uplink, an uplink fault never rebuilds
 // the AP, a DHCP fault restarts only DHCP, and Hosted-session recovery runs only
@@ -49,9 +50,9 @@ struct RecoveryState {
   uint32_t suppressed = 0;  // decisions refused by cooldown or budget
 };
 
-// Disruptive actions tear down service that clients are using.
-static inline bool recoveryIsDisruptive(RecoveryAction a) {
-  return a == RECOVERY_ACT_AP_RESTART || a == RECOVERY_ACT_DHCP_RESTART || a == RECOVERY_ACT_HOSTED_SESSION;
+// Budgeted actions: restarts that can churn service without being the only remedy.
+static inline bool recoveryIsBudgeted(RecoveryAction a) {
+  return a == RECOVERY_ACT_DHCP_RESTART || a == RECOVERY_ACT_HOSTED_SESSION;
 }
 
 static inline RecoveryAction recoveryActionFor(RecoveryFault f) {
@@ -85,7 +86,7 @@ static inline RecoveryAction recoveryDecide(const RecoveryState &s, RecoveryFaul
   uint32_t used = s.actionsInWindow;
   if ((uint32_t)(nowMs - s.windowStartMs) >= RECOVERY_WINDOW_MS) used = 0;  // window rolled over
   const RecoveryAction a = recoveryActionFor(f);
-  if (recoveryIsDisruptive(a) && used >= RECOVERY_WINDOW_BUDGET) return RECOVERY_ACT_BUDGET_EXHAUSTED;
+  if (recoveryIsBudgeted(a) && used >= RECOVERY_WINDOW_BUDGET) return RECOVERY_ACT_BUDGET_EXHAUSTED;
   return a;
 }
 
@@ -97,7 +98,7 @@ static inline void recoveryRecordAttempt(RecoveryState &s, RecoveryFault f, uint
     s.windowStartMs = nowMs;
     s.actionsInWindow = 0;
   }
-  if (recoveryIsDisruptive(recoveryActionFor(f))) s.actionsInWindow++;
+  if (recoveryIsBudgeted(recoveryActionFor(f))) s.actionsInWindow++;
   s.totalActions++;
   s.failures[f]++;  // assume failure until a success is reported
   s.nextAllowedMs[f] = nowMs + recoveryCooldownMs(s.failures[f]);

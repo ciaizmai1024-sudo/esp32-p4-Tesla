@@ -194,13 +194,20 @@ static void wifiBootStaService() {
   wifiBootStaConnected = linkUp;
 
   const bool apUpNow = wifiBootStaApUp();
-  if (apUpNow) wifiBootStaApFallbackStarted = true;
+  if (apUpNow) {
+    wifiBootStaApFallbackStarted = true;
+    recoveryReportOutcome(wifiBootStaRecovery, RECOVERY_FAULT_AP, true, now);
+  }
   const bool apDue = !apUpNow &&
       (!configured || linkUp || wifiBootStaApFallbackStarted ||
        wifiClientApFallbackDuePure(false, true, wifiBootStaDownSinceMs, now,
                                    WIFI_CLIENT_AP_FALLBACK_MS));
+  // The AP is the management network. Its restart keeps the fixed 5 s retry gate;
+  // the recovery layer only records attempts and outcomes, so a failing AP is not
+  // pushed out to the 60 s backoff cap.
   if (apDue && (uint32_t)(now - wifiBootStaApRetryMs) >= WIFI_BOOT_STA_AP_RETRY_MS) {
     wifiBootStaApRetryMs = now;
+    recoveryRecordAttempt(wifiBootStaRecovery, RECOVERY_FAULT_AP, now);
     Serial.println("[P4-CAN WiFi] AP unavailable; starting AP");
     if (wifiBootStaEnsureAp()) wifiBootStaApFallbackStarted = true;
   }

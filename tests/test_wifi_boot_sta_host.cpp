@@ -106,6 +106,9 @@ static void resetAll(bool hotspotOn) {
   wifiBootStaApRetryMs = 0;
   wifiBootStaApFallbackStarted = false;
   wifiBootStaNapt = NaptPureState();
+  wifiBootStaRecovery = RecoveryState();
+  wifiBootStaDhcpWatch = DhcpWatch();
+  g_dhcpStopped = false;
   g_napt = false;
 }
 
@@ -369,7 +372,25 @@ static void testDhcpStopRestartsDhcpNotAp() {
   assert(wifiBootStaRecovery.failures[RECOVERY_FAULT_DHCP] == 0);
 }
 
+// L2 (AP): repeated AP losses are restored on the 5 s gate every time; the budget does not apply.
+static void testApRestartIsNotBudgeted() {
+  resetAll(false);
+  wifiBootStaRecovery = RecoveryState();
+  assert(wifiBootStaEnsureAp());
+  wifiBootStaApFallbackStarted = true;
+  g_apStarts.clear();
+  for (int i = 0; i < 8; ++i) {
+    g_apUp = false;
+    runUntil(g_now + 61000);
+    assert(g_apUp);
+  }
+  assert(g_apStarts.size() == 8);
+  assert(wifiBootStaRecovery.actionsInWindow == 0);  // AP restarts never consume the budget
+  assert(wifiBootStaRecovery.failures[RECOVERY_FAULT_AP] == 0);  // a healthy tick cleared the backoff
+}
+
 int main() {
+  testApRestartIsNotBudgeted();
   testDhcpStopRestartsDhcpNotAp();
   testUplinkRecoveryAccounting();
   testSettleKeepsLatestDeadline();
