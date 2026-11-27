@@ -1,0 +1,226 @@
+// Host test for wifi_boot_sta.h with a fake WiFi/clock (no hardware, no Arduino core).
+// Build: g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I. tests/test_wifi_boot_sta_host.cpp
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#define WIFI_BOOT_STA_SSID "TEST-HOTSPOT"
+#define WIFI_BOOT_STA_PASS "test-pass-1234"
+
+// ---- Arduino stand-ins -----------------------------------------------------
+enum { WL_DISCONNECTED = 6, WL_CONNECTED = 3 };
+enum { WIFI_MODE_STA = 1, WIFI_MODE_AP = 2 };
+enum { WIFI_STA = 1, WIFI_AP = 2, WIFI_AP_STA = 3 };
+
+static uint32_t g_now = 0;
+static bool g_hotspot = false;   // is the phone hotspot on the air
+static bool g_linkUp = false;    // STA associated
+static bool g_joinPending = false;
+static uint32_t g_joinFrom = 0;
+static int g_mode = 0;
+static bool g_autoReconnect = true;
+static std::vector<uint32_t> g_begins;
+static std::vector<uint32_t> g_apStarts;
+static bool g_apUp = false;
+static bool g_apFail = false;
+static bool g_hosted = true;
+
+static uint32_t millis() { return g_now; }
+static void delay(uint32_t ms) { g_now += ms; }
+
+struct FakeSerial {
+  template <typename... A> void printf(const char *, A...) {}
+  void println(const char *) {}
+} Serial;
+
+struct FakeWiFi {
+  bool mode(int m) { g_mode = m; return true; }
+  int getMode() const { return g_mode; }
+  void setAutoReconnect(bool v) { g_autoReconnect = v; }
+  void begin(const char *ssid, const char *pass) {
+    assert(std::strcmp(ssid, WIFI_BOOT_STA_SSID) == 0);
+    assert(std::strcmp(pass, WIFI_BOOT_STA_PASS) == 0);
+    g_begins.push_back(g_now);
+    g_joinPending = true;
+    g_joinFrom = g_now;
+  }
+  int status() {
+    // A pending join completes one second after it starts, if the hotspot is on.
+    if (g_joinPending && g_hotspot && (uint32_t)(g_now - g_joinFrom) >= 1000u) {
+      g_linkUp = true;
+      g_joinPending = false;
+    }
+    return g_linkUp ? WL_CONNECTED : WL_DISCONNECTED;
+  }
+  bool disconnect(bool) { g_joinPending = false; g_linkUp = false; return true; }
+  int scanNetworks(bool, bool) { return g_hotspot ? 2 : 1; }  // one other network always visible
+  std::string SSID(int i) const {
+    if (i == 0 && g_hotspot) return WIFI_BOOT_STA_SSID;
+    return "OTHER-NET";
+  }
+  void scanDelete() {}
+} WiFi;
+
+// ---- hooks the header expects from web_api.h --------------------------------
+static bool wifiBootStaHostedReady() { return g_hosted; }
+static bool wifiBootStaApUp() { return g_apUp; }
+static bool wifiBootStaEnsureAp() {
+  g_apStarts.push_back(g_now);
+  if (g_apFail) return false;
+  g_mode = WIFI_AP_STA;
+  g_apUp = true;
+  return true;
+}
+
+#include "wifi_boot_sta.h"
+
+// ---- helpers ----------------------------------------------------------------
+static void resetAll(bool hotspotOn) {
+  g_now = 0;
+  g_hotspot = hotspotOn;
+  g_linkUp = false;
+  g_joinPending = false;
+  g_mode = WIFI_MODE_STA;
+  g_autoReconnect = true;
+  g_begins.clear();
+  g_apStarts.clear();
+  g_apUp = false;
+  g_apFail = false;
+  wifiBootStaConnected = false;
+  wifiBootStaPolicy = wifiClientInitPure(true, true);
+  wifiBootStaAttemptStartMs = 0;
+  wifiBootStaDownSinceMs = 0;
+  wifiBootStaApRetryMs = 0;
+  wifiBootStaApFallbackStarted = false;
+}
+
+static void setHotspot(bool on) {
+  g_hotspot = on;
+  if (!on) {  // the phone turned its hotspot off: the association drops
+    g_linkUp = false;
+    g_joinPending = false;
+  }
+}
+
+// Advances the clock in 500 ms steps and runs the service on each step (as webTask does).
+static void runUntil(uint32_t t) {
+  while (g_now < t) {
+    g_now += 500;
+    wifiBootStaService();
+  }
+}
+
+static void testBootJoinSucceeds() {
+  resetAll(true);
+  assert(wifiBootStaTryConnect());
+  assert(g_linkUp && wifiBootStaConnected);
+  assert(wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTED);
+  assert(!g_autoReconnect);  // the service owns retries
+  assert(g_apStarts.empty());
+  // Connected: the service must not start any join.
+  runUntil(10000);
+  assert(g_begins.size() == 1);
+}
+
+// Boot join ok, then hotspot off: backoff reconnects, AP after 30 s, STA recovers.
+static void testRuntimeDropAndApFallback() {
+  resetAll(true);
+  assert(wifiBootStaTryConnect());
+  g_begins.clear();  // ignore the boot join; only runtime attempts are checked below
+  runUntil(1000);
+  const uint32_t t0 = g_now;
+  setHotspot(false);
+
+  runUntil(t0 + 500);  // first tick sees the drop
+  assert(wifiBootStaPolicy.phase == WIFI_CLIENT_RETRY_WAIT);
+  assert(wifiBootStaDownSinceMs == t0 + 500);
+  assert(!wifiBootStaConnected);
+
+  runUntil(t0 + 31000);
+  // Drop -> wait 5 s -> attempt at +5.5 s; it fails at +25.5 s (20 s window);
+  // the failure waits 5 s again (a drop restarts the backoff) -> attempt at +30.5 s.
+  assert(g_begins.size() == 2);
+  assert(g_begins[0] == t0 + 5500);
+  assert(g_begins[1] == t0 + 30500);
+  // AP fallback at downSince + 30 s, started exactly once.
+  assert(g_apStarts.size() == 1);
+  assert(g_apStarts[0] == t0 + 30500);
+  assert(g_apUp && g_mode == WIFI_AP_STA);
+
+  // Hotspot back while the second attempt (started at +30.5 s) is running.
+  runUntil(t0 + 41000);
+  assert(g_begins.size() == 2);
+  setHotspot(true);
+  runUntil(t0 + 42000);
+  assert(wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTED);
+  assert(wifiBootStaConnected && g_linkUp);
+  assert(wifiBootStaPolicy.failures == 0);
+  assert(wifiBootStaApFallbackStarted);
+  assert(g_apStarts.size() == 1);  // no duplicate AP start
+  assert(g_begins.size() == 2);    // no reconnect spam while connected
+}
+
+// Boot could not find the hotspot; wifiApBootStart already started the AP.
+static void testBootFailureKeepsSingleAp() {
+  resetAll(false);
+  assert(!wifiBootStaTryConnect());
+  assert(wifiBootStaPolicy.phase == WIFI_CLIENT_RETRY_WAIT && wifiBootStaPolicy.failures == 1);
+  // Boot starts the AP itself.
+  assert(wifiBootStaEnsureAp());
+  g_apStarts.clear();
+
+  runUntil(45000);
+  assert(g_apStarts.empty());  // service never opens a second AP
+  assert(g_begins.size() == 2);
+  assert(g_begins[0] == 5000u);
+  assert(g_begins[1] == 40000u);  // fail at 25 s -> 15 s backoff -> attempt at 40 s
+
+  // Hotspot returns during the second attempt (40-60 s window): join completes.
+  setHotspot(true);
+  runUntil(47000);
+  assert(wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTED);
+  assert(wifiBootStaConnected);
+}
+
+// AP start failure is retried every 5 s, not every 500 ms tick.
+static void testApStartRetryGate() {
+  resetAll(false);
+  assert(!wifiBootStaTryConnect());  // boot failure at t=0, downSince=0
+  g_apFail = true;
+  runUntil(31000);
+  assert(g_apStarts.size() == 1 && g_apStarts[0] == 30000u);  // fallback due at 30 s
+  runUntil(36000);
+  // Retry gate 5 s: the next attempt is at 35 s, not on every 500 ms tick.
+  assert(g_apStarts.size() == 2 && g_apStarts[1] == 35000u);
+  assert(!g_apUp);
+
+  g_apFail = false;
+  runUntil(41000);
+  assert(g_apUp);
+  assert(g_apStarts.size() == 3 && g_apStarts[2] == 40000u);
+  // Once up, no more attempts.
+  runUntil(60000);
+  assert(g_apStarts.size() == 3);
+}
+
+// Hosted transport not initialised: the service must not touch WiFi or the AP.
+static void testHostedNotReadyIsInert() {
+  resetAll(true);
+  g_hosted = false;
+  runUntil(60000);
+  assert(g_begins.empty() && g_apStarts.empty());
+  g_hosted = true;
+}
+
+int main() {
+  testBootJoinSucceeds();
+  testRuntimeDropAndApFallback();
+  testBootFailureKeepsSingleAp();
+  testApStartRetryGate();
+  testHostedNotReadyIsInert();
+  std::puts("wifi boot sta host: OK");
+  return 0;
+}

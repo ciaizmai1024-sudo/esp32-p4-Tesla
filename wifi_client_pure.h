@@ -154,6 +154,38 @@ static inline bool wifiClientOnLostPure(WifiClientState &s, uint32_t now) {
   return true;
 }
 
+static constexpr uint32_t WIFI_CLIENT_CONNECT_TIMEOUT_MS = 20000u;
+// How long the STA link may stay down before the AP fallback is started.
+static constexpr uint32_t WIFI_CLIENT_AP_FALLBACK_MS = 30000u;
+
+// Reconciles the state machine with the radio link, which the firmware polls.
+// A link that comes up moves any state to CONNECTED. A link that goes down while
+// CONNECTED schedules the first reconnect step. Returns true only when that drop
+// just happened, so the caller can start its down-time clock.
+static inline bool wifiClientSyncLinkPure(WifiClientState &s, bool linkUp, uint32_t now) {
+  if (linkUp) {
+    if (s.phase != WIFI_CLIENT_CONNECTED && s.phase != WIFI_CLIENT_NO_CREDENTIALS) {
+      s.phase = WIFI_CLIENT_CONNECTED;
+      s.failures = 0;
+      s.nextAttemptMs = 0;
+    }
+    return false;
+  }
+  return wifiClientOnLostPure(s, now);
+}
+
+// A connect attempt that has run for timeoutMs without a link counts as failed.
+static inline bool wifiClientAttemptExpiredPure(uint32_t startMs, uint32_t now, uint32_t timeoutMs) {
+  return (uint32_t)(now - startMs) >= timeoutMs;
+}
+
+// The AP is needed when the STA link has been down for graceMs and no AP is up.
+static inline bool wifiClientApFallbackDuePure(bool apUp, bool linkDown, uint32_t downSinceMs,
+                                               uint32_t now, uint32_t graceMs) {
+  if (apUp || !linkDown) return false;
+  return (uint32_t)(now - downSinceMs) >= graceMs;
+}
+
 // ---------------------------------------------------------------------------
 // Domain normalisation and allowlist matching
 // ---------------------------------------------------------------------------

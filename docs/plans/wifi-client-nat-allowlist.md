@@ -3,8 +3,9 @@
 状态：计划（部分实施）
 
 - 阶段 1 已完成：纯函数层 `wifi_client_pure.h` 与宿主机测试 `tests/test_wifi_client_pure.cpp`（SSID/密码校验、退避、STA 状态机、域名规范化、白名单整表校验与匹配）。覆盖 §7.1 全部项目，并通过 g++/clang++ `-Werror` 与 ASan/UBSan。
-- 阶段 2 未开始：`p4_network.h` 的 `WIFI_AP_STA`、NAPT、DNS 服务、网页接口、固件接入。阻塞项：§3 中 C6 协处理器响应问题与实机验证条件。
-- 尚未接入固件：`wifi_client_pure.h` 目前没有被 `.ino` 或任何头文件包含。
+- 阶段 2 部分完成：启动时加入热点并在失败时回退 AP（`wifi_boot_sta.h`，固件提交 `4efb965`）。本轮修复：断线后按 5/15/60 s 退避重连（状态机来自 `wifi_client_pure.h`），断开 30 s 后开启 AP 回退，AP 启动后保持开启，`/api/wifi/status` 增加 STA 字段。宿主机测试 `tests/test_wifi_boot_sta_host.cpp` 覆盖上述场景。
+- 未完成：NAPT、DNS 白名单服务、Wi-Fi 客户端网页接口。C6 协处理器的启动告警需要在串口或 P4 日志中确认。
+- 待实机验证：AP+STA 模式切换、断线回退、热点与 AP 同信道时的客户端掉线。
 适用固件：P4-CAN Universal v3.35.3 之后
 目标板：Waveshare ESP32-P4-WIFI6-M（ESP32-P4 rev v3.2，ESP32-C6 通过 ESP-Hosted over SDIO 提供 Wi-Fi/BLE）
 

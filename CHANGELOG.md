@@ -3,7 +3,8 @@
 - Add the RAW_CONTINUOUS CAN Research Capture mode. It records every RX frame from the three physical buses for a fixed run of 10–120 s (default 60 s) and stops at the time limit, when the archive is full, or on user stop. The recorder is RX only and never transmits. Dashboard: Settings > CAN Research Capture > CAPTURE MODE "CONTINUOUS", then Start continuous / Stop. API: POST /api/researchcapture/continuous/start?seconds=N and /continuous/stop; status adds continuousActive, continuousRemainingMs, continuousSeconds and continuousLastStop. CSV rows use phase CONTINUOUS.
 - Enlarge the RAW archive to 1,048,576 entries (16 MiB PSRAM, from 163,840). Admission planning uses 4000 frames/s; the earlier 1000 frames/s estimate admitted runs that filled the archive in under 60 s.
 - Keep the continuous-capture policy in can_research_capture_continuous_pure.h with host tests in tests/test_research_continuous_pure.cpp. can_research_capture.h includes it directly.
-- Known limits: a 120 s run can produce a CSV of tens of MB. An ID filter for battery frames is planned. Wi-Fi client mode is not implemented yet.
+- Wi-Fi client (STA): at boot the device joins the configured hotspot from the git-ignored wifi_boot_credentials.h and falls back to the AP. After a join, a link drop is retried with 5/15/60 s backoff (wifi_client_pure.h) and the AP starts if the link stays down for 30 s. The AP stays up once started. /api/wifi/status reports staConfigured, staSsid, staState, staConnected, staIp, staRssi, staFailures and apFallback.
+- Known limits: a 120 s run can produce a CSV of tens of MB. An ID filter for battery frames is planned. Hotspot credentials are compiled into the firmware binary, so changing them needs a rebuild. The hotspot channel is shared with the AP. Wi-Fi/AP switching is only verified in host tests; check it on the bench before relying on it in the car.
 
 # P4-CAN Universal v3.35.3 — 2026-11-19
 

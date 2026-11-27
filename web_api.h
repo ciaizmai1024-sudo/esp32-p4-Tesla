@@ -2268,6 +2268,18 @@ static bool wifiApActivate(const String &requestedSsid, const String &requestedP
   return true;
 }
 
+// Bridges for wifi_boot_sta.h. The STA service only needs these three facts.
+static bool wifiBootStaHostedReady() { return p4NetworkWifiStarted; }
+static bool wifiBootStaApUp() { return p4NetworkPhase == P4_NET_READY; }
+
+// Switches to AP+STA (keeps the STA retrying) and starts the AP with the saved config.
+static bool wifiBootStaEnsureAp() {
+  if (!WiFi.mode(WIFI_AP_STA)) return false;
+  String ssid, password;
+  wifiApLoadConfig(ssid, password);
+  return wifiApActivate(ssid, password, true);
+}
+
 // Called from setup before the web/BLE/USB writer tasks are launched. These
 // boot messages therefore cannot interleave with the USB CAN capture protocol.
 static void wifiApBootStart() {
@@ -2285,7 +2297,8 @@ static void wifiApBootStart() {
       return;
     }
     // STA not found or failed: fall back to the AP exactly as before.
-    WiFi.mode(WIFI_AP);
+    // AP+STA when STA is configured, so the background join can keep retrying.
+    WiFi.mode(wifiBootStaConfigured() ? WIFI_AP_STA : WIFI_AP);
     String ssid, password;
     wifiApLoadConfig(ssid, password);
     ready = wifiApActivate(ssid, password, true);
@@ -2313,6 +2326,14 @@ static String wifiApStatusJson() {
   jw.string("ip", WiFi.softAPIP().toString());
   jw.string("networkState", p4NetworkPhaseName());
   jw.boolean("hostedWifiStarted", p4NetworkWifiStarted);
+  jw.boolean("staConfigured", wifiBootStaConfigured());
+  jw.string("staSsid", wifiApJsonEscape(String(WIFI_BOOT_STA_SSID)));
+  jw.string("staState", wifiBootStaStateName());
+  jw.boolean("staConnected", WiFi.status() == WL_CONNECTED);
+  jw.string("staIp", WiFi.localIP().toString());
+  if (WiFi.status() == WL_CONNECTED) jw.i32("staRssi", (int32_t)WiFi.RSSI());
+  jw.u32("staFailures", (uint32_t)wifiBootStaPolicy.failures);
+  jw.boolean("apFallback", wifiBootStaApFallbackStarted);
   jw.boolean("bleStartupAllowed", p4NetworkAllowsBle());
   jw.finish();
   return j;
@@ -6767,8 +6788,13 @@ static void webTask(void *arg) {
   }
   server.begin();
 
+  uint32_t wifiStaServiceMs = 0;
   for (;;) {
     server.handleClient();
+    if ((uint32_t)(millis() - wifiStaServiceMs) >= WIFI_BOOT_STA_SERVICE_PERIOD_MS) {
+      wifiStaServiceMs = millis();
+      wifiBootStaService();
+    }
     p4R79TimingDriverPoll();
     researchCaptureService();
     preheatSettingsService();

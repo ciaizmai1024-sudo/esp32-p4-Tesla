@@ -158,6 +158,46 @@ static void testStateMillisWrap() {
   assert(wifiClientBeginAttemptPure(s, nearWrap + 5000u, false));
 }
 
+static void testLinkSync() {
+  // Link comes up from DISCONNECTED (boot join done elsewhere): becomes CONNECTED.
+  WifiClientState s = wifiClientInitPure(true, true);
+  assert(!wifiClientSyncLinkPure(s, true, 0));
+  assert(s.phase == WIFI_CLIENT_CONNECTED && s.failures == 0);
+  // Drop reports true exactly once and schedules the 5 s first step.
+  assert(wifiClientSyncLinkPure(s, false, 1000));
+  assert(s.phase == WIFI_CLIENT_RETRY_WAIT && s.nextAttemptMs == 6000u);
+  assert(!wifiClientSyncLinkPure(s, false, 2000));  // still down: no new drop
+  assert(s.nextAttemptMs == 6000u);
+  // Link returns while a retry is pending: back to CONNECTED.
+  assert(!wifiClientSyncLinkPure(s, true, 3000));
+  assert(s.phase == WIFI_CLIENT_CONNECTED);
+  // Link up while CONNECTING (attempt succeeded) moves to CONNECTED too.
+  assert(wifiClientBeginAttemptPure(s, 4000, true) == false);  // already connected
+  WifiClientState c = wifiClientInitPure(true, true);
+  assert(wifiClientBeginAttemptPure(c, 0, true));
+  assert(!wifiClientSyncLinkPure(c, false, 100));  // not connected yet: no drop
+  assert(c.phase == WIFI_CLIENT_CONNECTING);
+  assert(!wifiClientSyncLinkPure(c, true, 200));
+  assert(c.phase == WIFI_CLIENT_CONNECTED);
+  // Forgotten credentials are not revived by a link that is already up.
+  WifiClientState f = wifiClientInitPure(false, false);
+  assert(!wifiClientSyncLinkPure(f, true, 0));
+  assert(f.phase == WIFI_CLIENT_NO_CREDENTIALS);
+}
+
+static void testAttemptAndApFallback() {
+  assert(!wifiClientAttemptExpiredPure(1000, 20999, WIFI_CLIENT_CONNECT_TIMEOUT_MS));
+  assert(wifiClientAttemptExpiredPure(1000, 21000, WIFI_CLIENT_CONNECT_TIMEOUT_MS));
+  // Wrap-safe: attempt started just before the millis() rollover.
+  assert(wifiClientAttemptExpiredPure(0xFFFFFFF0u, 0x00000010u, 0x20u));
+
+  // AP is needed only after the grace period, only while the link is down and no AP is up.
+  assert(!wifiClientApFallbackDuePure(false, true, 1000, 30999, WIFI_CLIENT_AP_FALLBACK_MS));
+  assert(wifiClientApFallbackDuePure(false, true, 1000, 31000, WIFI_CLIENT_AP_FALLBACK_MS));
+  assert(!wifiClientApFallbackDuePure(true, true, 1000, 99999, WIFI_CLIENT_AP_FALLBACK_MS));  // AP already up
+  assert(!wifiClientApFallbackDuePure(false, false, 1000, 99999, WIFI_CLIENT_AP_FALLBACK_MS));  // link up
+}
+
 static void testDomainNormalize() {
   char buf[WIFI_CLIENT_DOMAIN_BUF_LEN];
   size_t n = 0;
@@ -258,6 +298,8 @@ int main() {
   testStateForgetAndResave();
   testStateChangeSsidWhileConnected();
   testStateMillisWrap();
+  testLinkSync();
+  testAttemptAndApFallback();
   testDomainNormalize();
   testAllowlistValidation();
   testAllowlistMatch();
