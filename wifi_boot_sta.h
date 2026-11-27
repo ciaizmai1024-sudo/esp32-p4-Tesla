@@ -2,6 +2,7 @@
 #include "wifi_client_pure.h"
 #include "napt_state_pure.h"
 #include "network_events_pure.h"
+#include "network_command_pure.h"
 // Optional STA uplink with AP fallback. Runtime credentials are stored in the
 // `wificlient` NVS namespace. A git-ignored wifi_boot_credentials.h remains a
 // one-time/default fallback for existing builds; settings saved from the web UI
@@ -159,9 +160,22 @@ static void wifiBootStaUpdateNapt(bool want, bool apUp, uint32_t now) {
   }
 }
 
+// Uplink changes requested by the web handlers (see network_command_pure.h).
+// A handler writes NVS and submits here; the owner applies the change on a
+// later service tick, after the HTTP response has had time to leave.
+static NetCommandQueue wifiBootStaCommands;
+static uint32_t wifiBootStaCommandNotBeforeMs = 0;
+static void wifiBootStaApplyCommand(const NetCommand &cmd);  // defined in web_api.h
+static void wifiBootStaDrainCommands(uint32_t now) {
+  if ((int32_t)(now - wifiBootStaCommandNotBeforeMs) < 0) return;
+  NetCommand cmd;
+  while (netCommandPop(wifiBootStaCommands, cmd)) wifiBootStaApplyCommand(cmd);
+}
+
 static void wifiBootStaService() {
   if (!wifiBootStaHostedReady()) return;
   const uint32_t now = millis();
+  wifiBootStaDrainCommands(now);
   const bool configured = wifiBootStaConfigured();
   const bool linkUp = configured && (WiFi.status() == WL_CONNECTED);
   wifiBootStaConnected = linkUp;

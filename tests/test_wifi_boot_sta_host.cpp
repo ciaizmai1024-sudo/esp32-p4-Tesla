@@ -80,6 +80,9 @@ static bool wifiBootStaEnsureAp() {
 
 #include "wifi_boot_sta.h"
 
+static std::vector<uint8_t> g_applied;
+static void wifiBootStaApplyCommand(const NetCommand &cmd) { g_applied.push_back(cmd.type); }
+
 // ---- helpers ----------------------------------------------------------------
 static void resetAll(bool hotspotOn) {
   g_now = 0;
@@ -292,7 +295,25 @@ static void testApRestartReappliesNat() {
   assert(wifiBootStaNapt.apEpoch >= 3);
 }
 
+// P0-02: queued uplink changes apply in order, but only after the response settle time.
+static void testQueuedCommandsApplyInOrderAfterSettle() {
+  resetAll(true);
+  g_applied.clear();
+  wifiBootStaCommands = NetCommandQueue();
+  wifiBootStaCommandNotBeforeMs = g_now + 150;
+  assert(netCommandSubmit(wifiBootStaCommands, NET_CMD_STA_ENABLE, 1, 0) == NET_CMD_ACCEPTED);
+  assert(netCommandSubmit(wifiBootStaCommands, NET_CMD_STA_DISABLE, 2, 0) == NET_CMD_ACCEPTED);
+  wifiBootStaService();
+  assert(g_applied.empty());  // still inside the settle window
+  g_now += 150;
+  wifiBootStaService();
+  assert(g_applied.size() == 2);
+  assert(g_applied[0] == NET_CMD_STA_ENABLE && g_applied[1] == NET_CMD_STA_DISABLE);
+  assert(wifiBootStaCommands.count == 0);
+}
+
 int main() {
+  testQueuedCommandsApplyInOrderAfterSettle();
   testApRestartReappliesNat();
   testRequestJoinIsNonBlocking();
   testBootJoinSucceeds();

@@ -2473,6 +2473,31 @@ static void httpWifiApply() {
                 ok ? "OK" : "FAILED", wifiApActiveSsid.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
+static uint32_t wifiBootStaCommandSeq = 0;
+// Applies one queued uplink change. Runs in the network owner's service tick.
+static void wifiBootStaApplyCommand(const NetCommand &cmd) {
+  if (cmd.type == NET_CMD_STA_DISABLE) {
+    WiFi.disconnect(false);
+    WiFi.AP.enableNAPT(false);
+    naptPureForceOff(wifiBootStaNapt);
+    WiFi.mode(WIFI_AP);
+    if (!wifiBootStaApUp()) wifiBootStaEnsureAp();
+    // A saved Bluetooth Master setting may have been suppressed at boot while
+    // STA owned the radio. Resume it only after STA/NAPT has been disabled.
+    if (s3xyBluetoothMasterIsEnabled() && !s3xyTaskHandle) {
+      const BaseType_t ret = xTaskCreatePinnedToCore(
+          s3xyMapperTask, "s3xyMap", 8192, nullptr, 1, &s3xyTaskHandle, 0);
+      if (ret == pdPASS) s3xyRuntimeRearmAutoReconnect();
+      else s3xyTaskHandle = nullptr;
+    }
+    return;
+  }
+  if (cmd.type == NET_CMD_STA_ENABLE) {
+    WiFi.mode(WIFI_AP_STA);
+    wifiBootStaRequestJoin();
+  }
+}
+
 static void httpWifiStaApply() {
   if (!server.hasArg("enabled") || !server.hasArg("ssid")) {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing enabled or ssid\"}");
@@ -2502,29 +2527,16 @@ static void httpWifiStaApply() {
   }
 
   p4NetworkReserveStaRadio(enabled);
-  server.sendHeader("Connection", "close");
-  server.send(200, "application/json", wifiApStatusJson());
-  delay(150);
-
-  if (!enabled) {
-    WiFi.disconnect(false);
-    WiFi.AP.enableNAPT(false);
-    naptPureForceOff(wifiBootStaNapt);
-    WiFi.mode(WIFI_AP);
-    if (!wifiBootStaApUp()) wifiBootStaEnsureAp();
-    // A saved Bluetooth Master setting may have been suppressed at boot while
-    // STA owned the radio. Resume it only after STA/NAPT has been disabled.
-    if (s3xyBluetoothMasterIsEnabled() && !s3xyTaskHandle) {
-      const BaseType_t ret = xTaskCreatePinnedToCore(
-          s3xyMapperTask, "s3xyMap", 8192, nullptr, 1, &s3xyTaskHandle, 0);
-      if (ret == pdPASS) s3xyRuntimeRearmAutoReconnect();
-      else s3xyTaskHandle = nullptr;
-    }
+  // The Wi-Fi change is queued; the network owner applies it on a later service tick.
+  const NetCommandResult queued = netCommandSubmit(wifiBootStaCommands,
+      enabled ? NET_CMD_STA_ENABLE : NET_CMD_STA_DISABLE, ++wifiBootStaCommandSeq, 0);
+  if (queued == NET_CMD_REJECTED_FULL) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"network command queue full, retry\"}");
     return;
   }
-
-  WiFi.mode(WIFI_AP_STA);
-  wifiBootStaRequestJoin();
+  wifiBootStaCommandNotBeforeMs = millis() + 150;
+  server.sendHeader("Connection", "close");
+  server.send(200, "application/json", wifiApStatusJson());
 }
 
 // ─── S3XY BLE multi-device HTTP ──────────────────────────────
