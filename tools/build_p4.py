@@ -10,6 +10,7 @@ Layout:
 """
 from pathlib import Path
 import argparse
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -114,7 +115,11 @@ def main():
         if not compiler_ota.is_file() or compiler_ota.stat().st_size == 0:
             raise SystemExit(f'Missing compiler OTA output: {compiler_ota}')
         shutil.copy2(compiler_ota, ota_path)
+        digest = hashlib.sha256(ota_path.read_bytes()).hexdigest()
+        digest_path = ota_path.with_name(ota_path.name + '.sha256')
+        digest_path.write_text(f'{digest}  {ota_path.name}\n', encoding='ascii')
         print(f'Published OTA: {ota_path} ({ota_path.stat().st_size} bytes)')
+        print(f'Published SHA-256: {digest_path} ({digest})')
 
 
 if __name__ == '__main__':

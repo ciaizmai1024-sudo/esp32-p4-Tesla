@@ -5,6 +5,7 @@
 #include "can_error_diag_macros.h"
 #include <stdarg.h>
 #include <new>
+#include <mbedtls/sha256.h>
 #include "text_format_arduino.h"
 
 // WEB API / OTA / DASHBOARD SERVICE
@@ -2907,6 +2908,23 @@ static void otaRecordFailure(const char *stage, const char *message, uint8_t err
     otaErrMsg[sizeof(otaErrMsg) - 1] = '\0';
 }
 
+static mbedtls_sha256_context otaSha256;
+static char otaExpectedSha256[65] = {0};
+static bool otaSha256Started = false;
+static bool otaUpdateStarted = false;
+
+static bool otaParseSha256(const String &value, char out[65]) {
+    if (value.length() != 64) return false;
+    for (size_t i = 0; i < 64; ++i) {
+        char c = value[i];
+        if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        out[i] = c;
+    }
+    out[64] = '\0';
+    return true;
+}
+
 static String otaStatusJson() {
     String resp;
     JsonWriterArduino jw(resp);
@@ -2943,7 +2961,22 @@ static void httpOtaUpload() {
         otaStage      = "begin";
         otaUpdateError = 0;
         otaErrMsg[0]  = '\0';
+        otaSha256Started = false;
+        otaUpdateStarted = false;
+        otaExpectedSha256[0] = '\0';
         P4CAN_SERIAL_PRINTF("[OTA] Start: %s\n", up.filename.c_str());
+
+        if (!server.hasArg("sha256") || !otaParseSha256(server.arg("sha256"), otaExpectedSha256)) {
+            otaRecordFailure("sha256", "Missing or invalid SHA-256 digest", 0);
+            return;
+        }
+        mbedtls_sha256_init(&otaSha256);
+        if (mbedtls_sha256_starts(&otaSha256, 0) != 0) {
+            otaRecordFailure("sha256", "SHA-256 initialization failed", 0);
+            mbedtls_sha256_free(&otaSha256);
+            return;
+        }
+        otaSha256Started = true;
 
         if (!prepareCanForMaintenance()) {
             otaRecordFailure("maintenance", "CAN stop not confirmed; OTA refused. Reboot required.", 0);
@@ -2952,20 +2985,46 @@ static void httpOtaUpload() {
         if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
             otaRecordFailure("begin", Update.getError() ? Update.errorString() : "Update begin failed without an error code", Update.getError());
             P4CAN_SERIAL_PRINTF("[OTA] begin() failed: %s\n", otaErrMsg);
+        } else {
+            otaUpdateStarted = true;
         }
     } else if (up.status == UPLOAD_FILE_WRITE) {
         otaBytes += up.currentSize; // Received payload, including failed writes.
         if (!otaError) {
             otaStage = "write";
-            if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+            if (!otaSha256Started || mbedtls_sha256_update(&otaSha256, up.buf, up.currentSize) != 0) {
+                otaRecordFailure("sha256", "SHA-256 update failed", 0);
+                Update.abort();
+                otaUpdateStarted = false;
+            } else if (Update.write(up.buf, up.currentSize) != up.currentSize) {
                 otaRecordFailure("write", Update.errorString(), Update.getError());
                 Update.abort();
+                otaUpdateStarted = false;
                 P4CAN_SERIAL_PRINTF("[OTA] write() failed: %s\n", otaErrMsg);
             }
         }
     } else if (up.status == UPLOAD_FILE_END) {
         otaUploadEnded = true;
+        char actualSha256[65] = {0};
+        if (!otaError && otaSha256Started) {
+            unsigned char digest[32];
+            static const char hex[] = "0123456789abcdef";
+            if (mbedtls_sha256_finish(&otaSha256, digest) != 0) {
+                otaRecordFailure("sha256", "SHA-256 finalization failed", 0);
+            } else {
+                for (size_t i = 0; i < sizeof(digest); ++i) {
+                    actualSha256[i * 2] = hex[digest[i] >> 4];
+                    actualSha256[i * 2 + 1] = hex[digest[i] & 0x0f];
+                }
+                if (memcmp(actualSha256, otaExpectedSha256, 64) != 0) {
+                    otaRecordFailure("sha256", "SHA-256 mismatch; image rejected", 0);
+                }
+            }
+        }
+        if (otaSha256Started) { mbedtls_sha256_free(&otaSha256); otaSha256Started = false; }
+        if (otaError && otaUpdateStarted) { Update.abort(); otaUpdateStarted = false; }
         if (!otaError && Update.end(true)) {
+            otaUpdateStarted = false;
             otaSuccess = true;
             otaStage   = "complete";
             otaTotal   = otaBytes;
@@ -2973,6 +3032,7 @@ static void httpOtaUpload() {
         } else if (!otaError) {
             otaRecordFailure("end", Update.errorString(), Update.getError());
             Update.abort();
+            otaUpdateStarted = false;
             P4CAN_SERIAL_PRINTF("[OTA] end() failed: %s\n", otaErrMsg);
         }
         otaInProgress = false;
@@ -2982,7 +3042,9 @@ static void httpOtaUpload() {
         const uint32_t received = up.totalSize + (otaUploadEnded ? 0 : up.currentSize);
         if (received > otaBytes) otaBytes = received;
         const uint8_t priorError = Update.getError();
-        Update.abort();
+        if (otaSha256Started) { mbedtls_sha256_free(&otaSha256); otaSha256Started = false; }
+        if (otaUpdateStarted) Update.abort();
+        otaUpdateStarted = false;
         if (!otaError) {
             otaRecordFailure("abort", "Upload interrupted (connection closed or receive timeout)",
                              priorError ? priorError : Update.getError());

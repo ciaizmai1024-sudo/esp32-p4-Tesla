@@ -1,6 +1,6 @@
 // Adaptive polling and connection state for both dashboards (P9.2).
 // Extracts the real functions from each HTML file and runs them in a VM.
-const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
+const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert'), crypto = require('crypto');
 
 function scriptBlock(file, marker) {
   const html = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
@@ -41,9 +41,17 @@ const cases = [
 for (const [lang, file, labels] of cases) {
   const script = scriptBlock(file, 'function connStateFor(');
   const pure = script.slice(script.indexOf('/*POLL-PURE-BEGIN*/'), script.indexOf('/*POLL-PURE-END*/'));
+  const shaStart = script.indexOf('async function otaSha256Hex(');
+  const shaEnd = script.indexOf('function otaFailureDetail(', shaStart);
+  assert(shaStart >= 0 && shaEnd > shaStart, file + ': OTA SHA helper is present');
   const { ctx } = makeContext();
   vm.runInContext(pure, ctx);
+  vm.runInContext(script.slice(shaStart, shaEnd), ctx);
   vm.runInContext(functionSource(script, 'dashboardFetch'), ctx);
+  for (const bytes of [Buffer.from(''), Buffer.from('abc'), Buffer.from('P4-CAN OTA digest check'), Buffer.alloc(131071, 0xa5)]) {
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    assert.equal(await ctx.otaSha256Hex(ab), crypto.createHash('sha256').update(bytes).digest('hex'), lang + ': SHA-256 vector');
+  }
 
   // Connection state: a slow response is not a disconnect.
   const st = ctx.connStateFor;
