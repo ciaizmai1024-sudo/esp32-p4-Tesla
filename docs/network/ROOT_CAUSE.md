@@ -73,8 +73,9 @@ The serial excerpt did not include PCs, so a before/after **crash** backtrace co
 
 - Host/static tests: `tests/test_network_stack_startup.py`, `tests/test_network_manager_owner.py`, and `tests/test_compile_defaults.py` PASS; DNS/CNAME and Dashboard Host tests PASS.
 - Firmware compile: v3.36.3 Chinese REV3.X and REV1.X OTA both compile. Internal RAM reported 57% (REV3.X: 188,760 bytes used; REV1.X: 188,768 bytes used). The new strong `verifyRollbackLater` symbol is present in both ELFs; rollback options are enabled in both sdkconfigs.
-- v3.36.3 REV3.X ELF prefix: `7827d2a44`; REV1.X ELF prefix: `0b5f379f1`. ELF/MAP/sdkconfig and USB component images are staged under `p4live/out/P0-BOOT-CRASH/v3.36.3/`. SHA-256 manifests verify.
-- `nm` confirms the app provides a strong `verifyRollbackLater` symbol in both builds; `sdkconfig` has bootloader/app rollback enabled. Runtime rollback has not been exercised.
+- v3.36.3 REV3.X ELF SHA-256: `7827d2a44a273167d1bd10ec2352c7e850f62a52dbcd63748694345877294b98`; MAP: `e2083187045b83b24609d5d57736712f37465183481cd14f842559f73358ef07`.
+- v3.36.3 REV1.X ELF SHA-256: `0b5f379f15fd620a29a81bf774d02aeda867387237ed9817309e7afee9e5974e`; MAP: `fc60c802ea7bb0beb7a90b27913019c77eaac3f29301f2dc59ba3e85bfbc1e46`.
+- ELF/MAP/sdkconfig and USB component images are staged under `p4live/out/P0-BOOT-CRASH/v3.36.3/`; SHA-256 manifests verify. `nm` confirms a strong `verifyRollbackLater` symbol in both ELFs; both sdkconfigs enable bootloader/app rollback. Runtime rollback has not been exercised.
 - `HARDWARE_VALIDATION = NOT_RUN`: this environment cannot access the user's Mac serial device `/dev/cu.wchusbserial5CF71819941`; the required isolated bench board is not attached here.
 - The requested 30 cold starts, 30 software restarts, 100 AP client connect/disconnect cycles, two-hour soak, OTA rollback, and HTTP/DNS/AP checks remain **NOT RUN**. Do not treat compilation or host tests as hardware PASS.
 - A full UART backtrace with PCs is still required to replace the static root-cause hypothesis with addr2line-confirmed caller evidence.
