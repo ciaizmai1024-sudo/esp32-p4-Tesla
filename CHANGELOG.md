@@ -1,4 +1,8 @@
-# P4-CAN Universal v3.36.1 — Unreleased (Network boot memory hotfix)
+# P4-CAN Universal v3.36.2 — Unreleased (FULLFLASH recovery images)
+
+- Build explicit Chinese REV1.X and REV3.X full-flash images for wired recovery. Verify the board revision before flashing. A full-flash image writes the whole flash and may erase NVS/Wi-Fi/vehicle configuration; it is built but not flashed.
+
+# P4-CAN Universal v3.36.1 — Network boot memory hotfix
 
 - Move the 64-entry DNS diagnostic ring from internal DRAM to PSRAM. If PSRAM allocation fails, disable only DNS history/export and keep AP/STA startup available; do not fall back to a large internal-RAM allocation.
 - Rescan the bounded DNS answer section for CNAME links instead of reserving a multi-kilobyte internal static index.
