@@ -1,4 +1,4 @@
-// P4-CAN Universal v3.36.2 - Model 3/Y / Model YL firmware
+// P4-CAN Universal v3.36.3 - Model 3/Y / Model YL firmware
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -6,6 +6,7 @@
 #include <Preferences.h>
 #include <nvs_flash.h>
 #include <esp_system.h>
+#include <esp_ota_ops.h>
 #include <esp_heap_caps.h>
 #include <freertos/semphr.h>
 #include <Update.h>
@@ -80,7 +81,16 @@
 #include "text_format_arduino.h"
 #include "json_writer_arduino.h"
 
-#define FW_VERSION "v3.36.2"
+#define FW_VERSION "v3.36.3"
+
+// Defer ESP-IDF's default OTA confirmation until AP + HTTP readiness is observed.
+static bool otaBootVerificationPending = false;
+static bool otaBootRollbackRequested = false;
+static uint32_t otaBootPendingSinceMs = 0;
+static constexpr uint32_t OTA_BOOT_HEALTH_TIMEOUT_MS = 60000u;
+extern "C" bool verifyRollbackLater(void) { return true; }
+static void otaBootHealthService();
+static void otaBootFailStartup(const char *reason);
 
 #include "continuous_ap_fsm_pure.h"
 #include "p4can_core_state.h"
@@ -100,6 +110,35 @@
 #include "can_runtime.h"
 #include "can_usb_logger_task.h"
 
+static void otaBootInit() {
+  const esp_partition_t *running=esp_ota_get_running_partition();
+  esp_ota_img_states_t state=ESP_OTA_IMG_UNDEFINED;
+  if(running&&esp_ota_get_state_partition(running,&state)==ESP_OK&&state==ESP_OTA_IMG_PENDING_VERIFY){
+    otaBootVerificationPending=true;
+    otaBootPendingSinceMs=millis();
+    Serial.println("[P4-CAN OTA] image pending health verification; confirmation deferred until AP+HTTP ready");
+  }
+}
+static void otaBootMarkValid() {
+  if(!otaBootVerificationPending)return;
+  const esp_err_t err=esp_ota_mark_app_valid_cancel_rollback();
+  if(err==ESP_OK)otaBootVerificationPending=false;
+  else otaBootRollbackRequested=false;
+}
+static void otaBootFailStartup(const char *reason) {
+  if(!otaBootVerificationPending)return;
+  (void)reason;
+  otaBootRollbackRequested=true;
+  const esp_err_t err=esp_ota_mark_app_invalid_rollback_and_reboot();
+  if(err!=ESP_OK)otaBootRollbackRequested=false;
+}
+static void otaBootHealthService() {
+  if(!otaBootVerificationPending||otaBootRollbackRequested)return;
+  if(networkServicesReady()){otaBootMarkValid();return;}
+  if((uint32_t)(millis()-otaBootPendingSinceMs)<OTA_BOOT_HEALTH_TIMEOUT_MS)return;
+  otaBootFailStartup("AP/HTTP readiness deadline expired");
+}
+
 void setup() {
   const uint32_t diagnosticBootId = esp_random();
   p4TwaiDiagInit(diagnosticBootId);
@@ -107,9 +146,16 @@ void setup() {
   bootTime = millis();
   Serial.begin(115200);
   delay(300);
+  otaBootInit();
+  Serial.printf("[P4-CAN BOOT] version=%s reset_reason=%d free_heap=%u min_heap=%u free_psram=%u largest_internal=%u tasks=%u\n",
+      FW_VERSION,(int)esp_reset_reason(),(unsigned)ESP.getFreeHeap(),(unsigned)ESP.getMinFreeHeap(),
+      (unsigned)ESP.getFreePsram(),(unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+      (unsigned)uxTaskGetNumberOfTasks());
   // Keep the large RAM-only DNS history out of scarce internal RAM. Diagnostics
   // degrade to unavailable if PSRAM allocation fails; networking must still boot.
   (void)networkDiagRuntimeInit();
+  if (!networkReadyEventInit())
+    Serial.println("[P4-CAN NETBOOT] readiness event allocation failed; HTTP will remain disabled");
   if (!p4NetworkPrepare())
     Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
   canUsbLoadMode();
@@ -209,11 +255,14 @@ void setup() {
                   (unsigned)activeVehicleProfile, vehicleProfileNvsError ? "YES" : "NO",
                   vehicleProfileMigrationNotice ? "YES" : "NO");
     p4NetworkReserveStaRadio(wifiBootStaConfigured());
-    if (!networkManagerStart()) restartP4CanSafely();
-    BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
-    if (retWeb != pdPASS) {
-      P4CAN_SERIAL_PRINTF("Web task creation failed in setup mode: %d\n", retWeb);
-      restartP4CanSafely();
+    if (!networkManagerStart()) {
+      Serial.println("[P4-CAN NETBOOT] network manager task allocation failed; staying in safe setup mode");
+      otaBootFailStartup("network manager task allocation");
+      return;
+    }
+    if (networkReadyEventGroup) {
+      const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
+      if (retWeb != pdPASS) Serial.printf("[P4-CAN NETBOOT] web task allocation failed: %d; staying safe\n", (int)retWeb);
     }
     P4CAN_SERIAL_PRINTLN("BOOT SAFE SETUP MODE");
     return;
@@ -280,9 +329,15 @@ void setup() {
   if (!p4CanGpioValid) {
     Serial.printf("[P4-CAN] %s; WiFi/dashboard recovery only\n", p4CanGpioLastError);
     p4NetworkReserveStaRadio(wifiBootStaConfigured());
-    if (!networkManagerStart()) restartP4CanSafely();
-    const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
-    if (retWeb != pdPASS) restartP4CanSafely();
+    if (!networkManagerStart()) {
+      Serial.println("[P4-CAN NETBOOT] network manager task allocation failed; CAN remains isolated from network recovery");
+      otaBootFailStartup("network manager task allocation");
+      return;
+    }
+    if (networkReadyEventGroup) {
+      const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
+      if (retWeb != pdPASS) Serial.printf("[P4-CAN NETBOOT] web task allocation failed: %d\n", (int)retWeb);
+    }
     return;
   }
   P4CAN_SERIAL_PRINTLN("Driver-wake power detected. Starting CAN init immediately...");
@@ -321,11 +376,14 @@ void setup() {
 
   // Start Wi-Fi/web after the CAN receive path is live.
   p4NetworkReserveStaRadio(wifiBootStaConfigured());
-  if (!networkManagerStart()) restartP4CanSafely();
-  BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
-  if (retWeb != pdPASS) {
-    P4CAN_SERIAL_PRINTF("Web task creation failed: %d\n", retWeb);
-    restartP4CanSafely();
+  if (!networkManagerStart()) {
+    Serial.println("[P4-CAN NETBOOT] network manager task allocation failed; CAN tasks continue without HTTP");
+    otaBootFailStartup("network manager task allocation");
+  } else if (networkReadyEventGroup) {
+    const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
+    if (retWeb != pdPASS) Serial.printf("[P4-CAN NETBOOT] web task allocation failed: %d; CAN tasks continue\n", (int)retWeb);
+  } else {
+    Serial.println("[P4-CAN NETBOOT] readiness event unavailable; CAN tasks continue without HTTP");
   }
 
   // S3XY BLE task runs independently on core 0. If Bluetooth Master is OFF it

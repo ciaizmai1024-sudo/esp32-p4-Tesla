@@ -7,8 +7,35 @@
 #include <new>
 #include <mbedtls/sha256.h>
 #include <esp_heap_caps.h>
+#include <freertos/event_groups.h>
 #include "text_format_arduino.h"
 
+static EventGroupHandle_t networkReadyEventGroup = nullptr;
+static constexpr EventBits_t NETWORK_AP_READY_BIT = BIT0;
+static constexpr EventBits_t NETWORK_HTTP_READY_BIT = BIT1;
+static bool networkReadyEventInit() {
+  if (networkReadyEventGroup) return true;
+  networkReadyEventGroup = xEventGroupCreate();
+  return networkReadyEventGroup != nullptr;
+}
+static bool networkServicesReady() {
+  if (!networkReadyEventGroup) return false;
+  const EventBits_t bits=xEventGroupGetBits(networkReadyEventGroup);
+  return (bits & (NETWORK_AP_READY_BIT|NETWORK_HTTP_READY_BIT)) ==
+      (NETWORK_AP_READY_BIT|NETWORK_HTTP_READY_BIT);
+}
+static void networkSignalApReady() {
+  if (!networkReadyEventGroup) return;
+  xEventGroupSetBits(networkReadyEventGroup, NETWORK_AP_READY_BIT);
+}
+static void networkSignalHttpReady() {
+  if (networkReadyEventGroup) xEventGroupSetBits(networkReadyEventGroup, NETWORK_HTTP_READY_BIT);
+}
+static bool networkWaitApReady() {
+  if (!networkReadyEventGroup) return false;
+  const EventBits_t bits=xEventGroupWaitBits(networkReadyEventGroup,NETWORK_AP_READY_BIT,pdFALSE,pdTRUE,portMAX_DELAY);
+  return (bits & NETWORK_AP_READY_BIT) != 0;
+}
 static portMUX_TYPE networkDiagMux = portMUX_INITIALIZER_UNLOCKED;
 static NetworkDiagLog *networkDiagLog = nullptr;
 static bool networkDiagRuntimeInit() {
@@ -2291,6 +2318,7 @@ static bool wifiApStartOnce(const String &ssid, const String &password) {
   if (p4NetworkStartAp(ssid.c_str(), password.c_str())) {
     wifiApActiveSsid = ssid;
     wifiApActivePassword = password;
+    networkSignalApReady();
     dnsAllowOnApStarted();
     return true;
   }
@@ -2466,6 +2494,7 @@ static void networkManagerTask(void *arg) {
       wifiBootStaService();
     }
     wifiNetworkSnapshotPublish();
+    otaBootHealthService();
     if (wifiBootStaHostedReady() && wifiBootStaApUp()) bootCaptureMarkOnce(&bootCapWifiReadyMs);
     vTaskDelay(pdMS_TO_TICKS(WIFI_BOOT_STA_SERVICE_PERIOD_MS));
   }
@@ -2498,6 +2527,7 @@ static String wifiApStatusJson() {
 static String networkStatusJson() {
   const WifiNetworkSnapshot s=wifiNetworkSnapshotRead(); String j; JsonWriterArduino jw(j);
   jw.u32("uptimeMs",(uint32_t)millis()); jw.string("hostedPhase",s.valid?s.phase:"STARTING");
+  jw.boolean("networkServicesReady",networkServicesReady());
   jw.boolean("apGate",s.apUp); jw.boolean("apHealthy",s.apHealthy); jw.string("staState",s.valid?s.staState:"STARTING");
   jw.boolean("staConnected",s.staConnected); jw.string("naptState",s.naptState); jw.u32("naptFailures",s.naptFailures);
   jw.u32("apEpoch",s.apEpoch); jw.u32("staRecoveryActions",s.staRecoveryActions); jw.u32("staRecoveryFailures",s.staRecoveryFailures);
@@ -7113,7 +7143,13 @@ static void httpDnsAllowlistConnectivity() {
 }
 
 static void webTask(void *arg) {
-  // NetworkManagerTask owns Wi-Fi/Hosted calls. HTTP starts without waiting for RPCs.
+  (void)arg;
+  // WebServer::begin() creates a lwIP socket. Do not call it until the network
+  // owner has successfully initialized ESP-Hosted, lwIP/netif and the SoftAP.
+  if (!networkWaitApReady()) {
+    vTaskDelete(nullptr);
+    return;
+  }
   bootCaptureMarkOnce(&bootCapWifiReadyMs);
   server.on("/", HTTP_GET, httpRoot);
   server.on("/apple-touch-icon.png", HTTP_GET, httpAppleTouchIcon);
@@ -7264,6 +7300,7 @@ static void webTask(void *arg) {
     server.on("/api/s3xy/log.csv", HTTP_GET, httpS3xyLogCsv);
   }
   server.begin();
+  networkSignalHttpReady();
 
   for (;;) {
     server.handleClient();

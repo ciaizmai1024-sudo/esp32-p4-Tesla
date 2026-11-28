@@ -37,6 +37,18 @@
 - [ ] 在低频、少量查询下检查界面刷新、清空、复制/导出及 STA 断开/恢复；观察无网络诊断导致的 AP/Dashboard 卡死或非预期重启。
 - [ ] 记录板卡版本、固件文件名和 SHA-256、测试客户端/隔离路由器、手动步骤、预期/实际结果、异常和是否恢复原 allowlist。不要记录 Wi-Fi 密码。
 
+## P0 Boot Crash 回归矩阵
+
+以下项目针对 v3.36.3 启动竞态修复，当前全部 `NOT_RUN`：
+
+- [ ] 30 次冷启动；每次记录复位原因、串口阶段日志、AP/lwIP 与 HTTP 就绪结果。
+- [ ] 30 次软件重启；确认没有 `tcpip_send_msg_wait_sem (Invalid mbox)`、断言或启动循环。
+- [ ] 100 次 AP 客户端连接/断开；记录成功/失败、断开原因、堆内存与 task high-water mark。
+- [ ] 2 小时持续运行；周期性检查 heap/min heap、任务状态和串口日志，无泄漏/重复初始化。
+- [ ] 验证 AP、HTTP、DNS、STA 可选连接与 OTA；验证 OTA pending image 在服务健康后确认、启动失败时回滚。
+
+每项分别在 REV1.X/REV3.X 记录，保留完整 UART 日志。必须在 CAN 物理隔离的台架上执行；不以 Host 测试或编译替代。
+
 ## 完成判定
 
 只有台架步骤执行并记录结果后，才可把状态从 `HARDWARE_VALIDATION = NOT_RUN` 更新为具体的 `PASS`/`FAIL`；REV1.X 与 REV3.X 分别记录。Host 测试和实际编译不等于硬件通过。真实车辆验证、推送/合并及部署仍需另行明确授权。

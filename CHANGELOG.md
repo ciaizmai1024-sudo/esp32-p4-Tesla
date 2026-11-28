@@ -1,4 +1,11 @@
-# P4-CAN Universal v3.36.2 — Unreleased (FULLFLASH recovery images)
+# P4-CAN Universal v3.36.3 — Unreleased (P0 network boot race mitigation)
+
+- Gate `WebServer::begin()` on a FreeRTOS AP/lwIP-ready event emitted only after the network manager successfully starts the AP. The old split-task path could start a TCP socket while the network manager had not initialized Hosted/netif/lwIP.
+- Network manager/web task allocation failures now degrade without intentionally rebooting. Keep the network manager retry path alive; no fixed delay is used as readiness synchronization.
+- Defer OTA image confirmation until AP and HTTP startup; request rollback on a pending image when network readiness does not arrive before its health deadline. Existing partition layout is unchanged.
+- Static/Host tests and REV1.X/REV3.X builds only. Hardware boot-loop, USB flashing, OTA rollback and soak tests are not run; root-cause callsite still needs the complete `Backtrace:` addresses.
+
+# P4-CAN Universal v3.36.2 — FULLFLASH recovery images
 
 - Build explicit Chinese REV1.X and REV3.X full-flash images for wired recovery. Verify the board revision before flashing. A full-flash image writes the whole flash and may erase NVS/Wi-Fi/vehicle configuration; it is built but not flashed.
 

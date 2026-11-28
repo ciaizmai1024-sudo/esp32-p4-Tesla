@@ -1,4 +1,4 @@
-# P4-CAN Universal Unlock v3.36.2
+# P4-CAN Universal Unlock v3.36.3
 
 [![Build OTA Firmware](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml/badge.svg)](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml)
 
@@ -7,6 +7,12 @@
 **注意：2026.20 更新之前的车辆版本无法正常工作。**
 
 ## 版本更新
+
+**3.36.3（P0 网络启动竞态修复）**
+- WebServer 监听等待网络管理器发出 AP/lwIP 就绪事件，避免初始化期间创建 TCP socket。
+- 网络任务或 Web task 分配失败时降级，不因网络服务启动失败主动重启。
+- OTA 待验证状态延迟到 AP 与 HTTP 就绪后确认；启动健康检查超时可回滚到前一 OTA 槽。
+- 仅完成 Host/编译验证；硬件重启与连接压力测试尚未执行。
 
 **3.36.2（FULLFLASH 恢复镜像）**
 - 按请求生成 REV1.X 与 REV3.X FULLFLASH 整片镜像；刷写前必须核对硬件版本。
