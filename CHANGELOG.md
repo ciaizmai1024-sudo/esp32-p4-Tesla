@@ -1,4 +1,7 @@
-# P4-CAN Universal v3.35.3 — Unreleased (AP DNS allowlist)
+# P4-CAN Universal v3.35.4 — Unreleased (Network stability)
+
+- Add a dedicated `NetworkManagerTask` as the sole runtime owner of AP/STA/NAPT/DHCP operations and network commands. The WebServer starts without waiting for Hosted RPCs and reads immutable, mutex-protected network snapshots; a blocked Hosted call can delay recovery but no longer blocks HTTP/diagnostic servicing. STA credentials are persisted by handlers and reloaded by the manager, never queued.
+- Keep STA/BLE radio reservation until the manager has disabled STA and NAPT; enabling STA reserves the C6 radio before the command is queued.
 
 - Add runtime STA uplink settings under Settings > Wireless: enable/disable the external Wi-Fi connection, enter SSID/password, save credentials in the `wificlient` NVS namespace, connect immediately, reconnect with backoff, and enable NAPT when connected. Existing compile-time credentials remain a fallback until settings are saved.
 - Stabilize the shared ESP32-C6 radio: an enabled STA/NAPT uplink reserves the radio for Wi-Fi and rejects S3XY Bluetooth enable requests instead of allowing BLE scans to remove the SoftAP. AP-only builds retain BLE with scan duty reduced from 80% to 10% and longer reconnect backoff.
@@ -26,7 +29,7 @@
 - Hotfix: the soft-AP DHCP server is no longer stopped and reconfigured on each AP start (this broke client address assignment on hardware). Clients that use the allowlist set their DNS to 192.168.4.1 manually. Add GET /api/dns/diag for AP/DHCP/responder status without serial access.
 - Known limit: enforcement is DNS-only. Direct IP connections and DoH are not blocked, and the car may still reach hosts it knows by IP. Verify on hardware before relying on it.
 
-# P4-CAN Universal v3.35.3 — Unreleased (CAN Research Capture)
+# P4-CAN Universal v3.35.4 — Unreleased (CAN Research Capture)
 
 - Add the RAW_CONTINUOUS CAN Research Capture mode. It records every RX frame from the three physical buses for a fixed run of 10–120 s (default 60 s) and stops at the time limit, when the archive is full, or on user stop. The recorder is RX only and never transmits. Dashboard: Settings > CAN Research Capture > CAPTURE MODE "CONTINUOUS", then Start continuous / Stop. API: POST /api/researchcapture/continuous/start?seconds=N and /continuous/stop; status adds continuousActive, continuousRemainingMs, continuousSeconds and continuousLastStop. CSV rows use phase CONTINUOUS.
 - Enlarge the RAW archive to 1,048,576 entries (16 MiB PSRAM, from 163,840). Admission planning uses 4000 frames/s; the earlier 1000 frames/s estimate admitted runs that filled the archive in under 60 s.

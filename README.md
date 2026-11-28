@@ -1,4 +1,4 @@
-# P4-CAN Universal Unlock v3.35.3
+# P4-CAN Universal Unlock v3.35.4
 
 [![Build OTA Firmware](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml/badge.svg)](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml)
 
@@ -7,6 +7,11 @@
 **注意：2026.20 更新之前的车辆版本无法正常工作。**
 
 ## 版本更新
+
+**3.35.4（网络稳定性重构）**
+- 将 AP/STA/NAPT 网络操作移入独立 NetworkManagerTask；WebServer 读取线程安全状态快照，避免 Hosted RPC 阻塞 HTTP 管理服务。
+- OTA 上传增加 SHA-256 完整性检查并发布校验文件（非数字签名）。
+- 改进 Dashboard 慢响应、断线状态与自适应轮询。
 
 **3.35.3**
 - 新增灯光选项（实验性）。
@@ -82,7 +87,7 @@
 python3 tools/build_p4.py ota
 ```
 
-OTA 命令默认编译中文版页面。添加 `--english` 可编译英文版 OTA。脚本会将草图放置在 `p4live/src/`，将可复用的 Arduino 编译缓存保存在 `p4live/build/`，并将生成的 OTA 输出到 `p4live/out/`。`p4live/src/` 与 `p4live/build/` 已被 Git 忽略；本地提交保护可防止误提交可见的 `p4live/out/` 产物。仅在必须完整重编译时使用 `--clean`。
+OTA 命令默认只生成中文版 OTA（REV3.X）；添加 `--variant prev3` 选择 REV1.X，添加 `--english` 才生成英文 OTA。`Compile-P4-Variants.ps1` 默认只编译并发布中文 REV1.X/REV3.X OTA；`-IncludeEnglish` 和 `-IncludeFullflash` 用于显式增加英文与 FULLFLASH 目标。脚本会将草图放置在 `p4live/src/`，将可复用的 Arduino 编译缓存保存在 `p4live/build/`，并将生成的 OTA 输出到 `p4live/out/`。`p4live/src/` 与 `p4live/build/` 已被 Git 忽略；本地提交保护可防止误提交可见的 `p4live/out/` 产物。仅在必须完整重编译时使用 `--clean`。
 
 版本规则：每次固件构建任务开始前递增补丁号；同一任务中的 REV1.X/REV3.X 和中英文目标共用版本。全部目标成功后提交源代码与版本变更；失败时不提交、不重复递增。详见 [`docs/BUILD_POLICY.md`](docs/BUILD_POLICY.md)。
 

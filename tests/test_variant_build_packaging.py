@@ -2,6 +2,10 @@
 from pathlib import Path
 import tempfile, subprocess, shutil, hashlib
 project=Path(__file__).resolve().parents[1]
+powershell=shutil.which('powershell.exe') or shutil.which('pwsh') or shutil.which('powershell')
+if not powershell:
+ print('SKIP: PowerShell is unavailable; Windows packaging path is not exercised on this host')
+ raise SystemExit(0)
 with tempfile.TemporaryDirectory(prefix='p4-build-test-') as tmp:
  root=Path(tmp)/'P4-CAN-Universal-v9.99.0';root.mkdir()
  for name in ['Compile-P4-Variants.ps1','tools/prepare_chinese_build.py','tools/build_dashboard.py']:
@@ -24,10 +28,11 @@ for suffix in ['bin','merged.bin','bootloader.bin','partitions.bin']:
  (p/(name+'.'+suffix)).write_bytes(b'test-firmware')
 ''')
  cli=root/'fake-cli.cmd';cli.write_text('@echo off\npython "%~dp0fake.py" %*\nexit /b %errorlevel%\n')
- result=subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',str(root/'Compile-P4-Variants.ps1'),'-ArduinoCli',str(cli)],capture_output=True,text=True)
+ result=subprocess.run([powershell,'-NoProfile','-ExecutionPolicy','Bypass','-File',str(root/'Compile-P4-Variants.ps1'),'-ArduinoCli',str(cli)],capture_output=True,text=True)
  assert result.returncode==0,result.stdout+result.stderr
- expected={f'P4-CAN-Universal-v9.99.0{lang}.{kind}.{rev}{suffix}' for lang in ['', '.zh-CN'] for kind,suffix in [('OTA','.bin'),('FULLFLASH','.merged.bin')] for rev in ['REV1.X','REV3.X']}
+ expected={f'P4-CAN-Universal-v9.99.0.zh-CN.OTA.{rev}.bin{suffix}' for rev in ['REV1.X','REV3.X'] for suffix in ['', '.sha256']}
  assert {p.name for p in (root/'Final-Build').iterdir()}==expected
+ assert not any('FULLFLASH' in p.name or '.OTA.REV3.X.bin' in p.name and '.zh-CN.' not in p.name for p in (root/'Final-Build').iterdir()), 'Default packaging must publish Chinese OTA only'
  assert not (root/'build_variants').exists(), 'Successful builds must remove temporary build_variants'
  for name,digest in before.items():assert hashlib.sha256((root/name).read_bytes()).digest()==digest,name
 print('PASS: four simulated builds, eight final binaries, Chinese gzip matches source, originals unchanged, version derived from renamed sketch')

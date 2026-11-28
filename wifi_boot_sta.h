@@ -87,7 +87,10 @@ static void wifiBootStaLoadConfig() {
   wifiBootStaPublishConfig(ssid, password, enabled);
 }
 
-static inline bool wifiBootStaStoreConfig(const char *ssid, const char *password, bool enabled) {
+static inline bool wifiBootStaPersistConfig(const char *ssid, const char *password, bool enabled) {
+#ifndef ARDUINO
+  (void)enabled;
+#endif
   const size_t ssidLen = ssid ? strlen(ssid) : 0;
   const size_t passLen = password ? strlen(password) : 0;
   if (!wifiClientSsidValidPure(ssid, ssidLen) ||
@@ -101,9 +104,21 @@ static inline bool wifiBootStaStoreConfig(const char *ssid, const char *password
   p.end();
   if (!ok) return false;
 #endif
+  return true;
+}
+
+// Host tests and non-network callers may persist and publish immediately. HTTP
+// handlers use wifiBootStaPersistConfig() and leave RAM ownership to the manager.
+static inline bool wifiBootStaStoreConfig(const char *ssid, const char *password, bool enabled) {
+  if (!wifiBootStaPersistConfig(ssid, password, enabled)) return false;
   wifiBootStaConfigLoaded = true;
   wifiBootStaPublishConfig(ssid, password, enabled);
   return true;
+}
+
+[[maybe_unused]] static void wifiBootStaReloadConfig() {
+  wifiBootStaConfigLoaded = false;
+  wifiBootStaLoadConfig();
 }
 
 static bool wifiBootStaHasCredentials() {

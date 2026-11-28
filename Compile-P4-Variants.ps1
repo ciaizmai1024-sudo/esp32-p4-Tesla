@@ -2,6 +2,8 @@
 param(
     [string]$ArduinoCli = 'arduino-cli',
     [string]$OutputRoot = '',
+    [switch]$IncludeEnglish,
+    [switch]$IncludeFullflash,
     [switch]$DryRun
 )
 
@@ -27,13 +29,21 @@ $revisions = @{ postv3 = 'REV3.X'; prev3 = 'REV1.X' }
 $options = 'FlashSize=32M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=qio'
 $failed = @()
 
-# Keep all compiler work directories and exported binaries isolated.
-foreach ($configuration in @(
-    @{ Variant = 'postv3'; Chinese = $false },
-    @{ Variant = 'prev3'; Chinese = $false },
+# Default deliverable is Chinese OTA only for both supported board revisions.
+# English and merged fullflash outputs are opt-in.
+$configurations = @(
     @{ Variant = 'postv3'; Chinese = $true },
     @{ Variant = 'prev3'; Chinese = $true }
-)) {
+)
+if ($IncludeEnglish) {
+    $configurations += @(
+        @{ Variant = 'postv3'; Chinese = $false },
+        @{ Variant = 'prev3'; Chinese = $false }
+    )
+}
+
+# Keep all compiler work directories and exported binaries isolated.
+foreach ($configuration in $configurations) {
     $variant = $configuration.Variant
     $languageSuffix = if ($configuration.Chinese) { '.zh-CN' } else { '' }
     $buildId = "$variant$languageSuffix"
@@ -61,7 +71,7 @@ foreach ($configuration in @(
     Write-Host "Board: $fqbn"
     Write-Host "Firmware: $artifacts"
     Write-Host "Final OTA: $(Join-Path $finalBuild "$releaseName.OTA.$revision.bin")"
-    Write-Host "Final fullflash: $(Join-Path $finalBuild "$releaseName.FULLFLASH.$revision.merged.bin")"
+    if ($IncludeFullflash) { Write-Host "Final fullflash: $(Join-Path $finalBuild "$releaseName.FULLFLASH.$revision.merged.bin")" }
     if ($DryRun) {
         if ($configuration.Chinese) { Write-Host 'Plan: copy sketch into isolated work folder, embed zh-CN dashboard, compile that copy.' }
         Write-Host ('Command: "{0}" {1}' -f $cli, (($cliArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '))
@@ -84,11 +94,13 @@ foreach ($configuration in @(
         Write-Host "FAILED: $buildId (exit $result). Log: $log" -ForegroundColor Red
     } else {
         try {
-            # Only the application OTA binary and merged fullflash are published.
+            # The default publishes OTA only; merged fullflash is explicit opt-in.
             $publishFiles = @(
-                @{ Source = "$sketchName.bin"; Target = "$releaseName.OTA.$revision.bin" },
-                @{ Source = "$sketchName.merged.bin"; Target = "$releaseName.FULLFLASH.$revision.merged.bin" }
+                @{ Source = "$sketchName.bin"; Target = "$releaseName.OTA.$revision.bin" }
             )
+            if ($IncludeFullflash) {
+                $publishFiles += @{ Source = "$sketchName.merged.bin"; Target = "$releaseName.FULLFLASH.$revision.merged.bin" }
+            }
             foreach ($file in $publishFiles) {
                 $original = Join-Path $artifacts $file.Source
                 if (!(Test-Path -LiteralPath $original -PathType Leaf) -or
@@ -101,9 +113,14 @@ foreach ($configuration in @(
                 $original = Join-Path $artifacts $file.Source
                 $renamed = Join-Path $artifacts $file.Target
                 Move-Item -LiteralPath $original -Destination $renamed -Force
-                Copy-Item -LiteralPath $renamed -Destination (Join-Path $finalBuild $file.Target) -Force
+                $finalPath = Join-Path $finalBuild $file.Target
+                Copy-Item -LiteralPath $renamed -Destination $finalPath -Force
+                if ($file.Target -like '*.OTA.*.bin') {
+                    $digest = (Get-FileHash -LiteralPath $finalPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                    [System.IO.File]::WriteAllText("$finalPath.sha256", "$digest  $([System.IO.Path]::GetFileName($finalPath))`n", [System.Text.Encoding]::ASCII)
+                }
             }
-            Write-Host "SUCCESS: $buildId ($revision). OTA and fullflash copied to $finalBuild" -ForegroundColor Green
+            Write-Host "SUCCESS: $buildId ($revision). Requested OTA outputs copied to $finalBuild" -ForegroundColor Green
         } catch {
             $failed += $buildId
             Write-Host "FAILED: $buildId packaging. $_" -ForegroundColor Red
@@ -117,7 +134,7 @@ if ($failed.Count -gt 0) {
 }
 if ($DryRun) { Write-Host "`nDry run complete. No compilation was started." }
 else {
-    Write-Host "`nAll four variants compiled successfully. Final binaries: $finalBuild"
+    Write-Host "`nAll requested variants compiled successfully. Final outputs: $finalBuild"
     # Delete only the explicitly named project build_variants directory.
     # A custom OutputRoot may contain unrelated files and is retained.
     $cleanupTarget = [System.IO.Path]::GetFullPath((Join-Path $sketch 'build_variants')).TrimEnd('\', '/')

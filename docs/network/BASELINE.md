@@ -2,10 +2,10 @@
 
 - 分支：`refactor/v3.35.4-network-stability`
 - 基线提交：`fad6251`（main）；本分支首个提交为 README 中文化
-- 固件版本：v3.35.3（尚未升至 v3.35.4）
+- 基线固件版本：v3.35.3；本轮网络稳定性目标版本：v3.35.4
 - Arduino CLI：1.6.0
 - Arduino-ESP32：3.3.12（`esp32:esp32`，本地已安装）
-- ESP-IDF / ESP-Hosted 版本：未从本地 SDK 确认到明确版本字符串，待核实，不作结论
+- 本机 Arduino-ESP32 3.3.12 随附 ESP-IDF：v5.5.5；ESP-Hosted host library：2.12.13（本机 SDK `versions.txt`）。C6 从设备固件版本仍未在硬件读取
 - C6 固件版本：未在本次基线中读取（串口日志 `Req_GetCoprocessorFwVersion` 仍未解决）
 - 编译参数：`ChipVariant=postv3|prev3,FlashSize=32M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=qio`
 

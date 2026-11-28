@@ -1,4 +1,4 @@
-// P4-CAN Universal v3.35.0 - Model 3/Y / Model YL firmware
+// P4-CAN Universal v3.35.4 - Model 3/Y / Model YL firmware
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -80,7 +80,7 @@
 #include "text_format_arduino.h"
 #include "json_writer_arduino.h"
 
-#define FW_VERSION "v3.35.3"
+#define FW_VERSION "v3.35.4"
 
 #include "continuous_ap_fsm_pure.h"
 #include "p4can_core_state.h"
@@ -205,7 +205,8 @@ void setup() {
     P4CAN_SERIAL_PRINTF("PROFILE SETUP MODE profile=%u nvsError=%s migrationNotice=%s\n",
                   (unsigned)activeVehicleProfile, vehicleProfileNvsError ? "YES" : "NO",
                   vehicleProfileMigrationNotice ? "YES" : "NO");
-    wifiApBootStart();
+    p4NetworkReserveStaRadio(wifiBootStaConfigured());
+    if (!networkManagerStart()) restartP4CanSafely();
     BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
     if (retWeb != pdPASS) {
       P4CAN_SERIAL_PRINTF("Web task creation failed in setup mode: %d\n", retWeb);
@@ -275,7 +276,8 @@ void setup() {
   // remains available to repair wiring; never install CAN/start its tasks or BLE.
   if (!p4CanGpioValid) {
     Serial.printf("[P4-CAN] %s; WiFi/dashboard recovery only\n", p4CanGpioLastError);
-    wifiApBootStart();
+    p4NetworkReserveStaRadio(wifiBootStaConfigured());
+    if (!networkManagerStart()) restartP4CanSafely();
     const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
     if (retWeb != pdPASS) restartP4CanSafely();
     return;
@@ -315,7 +317,8 @@ void setup() {
   P4CAN_SERIAL_PRINTF("[BOOT] CAN RX tasks started at %lu ms\n", (unsigned long)(millis() - bootTime));
 
   // Start Wi-Fi/web after the CAN receive path is live.
-  wifiApBootStart();
+  p4NetworkReserveStaRadio(wifiBootStaConfigured());
+  if (!networkManagerStart()) restartP4CanSafely();
   BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
   if (retWeb != pdPASS) {
     P4CAN_SERIAL_PRINTF("Web task creation failed: %d\n", retWeb);
