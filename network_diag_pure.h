@@ -130,8 +130,7 @@ static inline bool networkDiagParsePhase(const char *s, uint8_t &phase) {
   return true;
 }
 
-// Parse CNAME answer RRs, following the chain from the original question name.
-// Name compression is supported with a strict jump bound; malformed packets fail closed.
+// Decode DNS labels and RFC 1035 compression pointers with a strict jump bound.
 static inline bool networkDiagReadName(const uint8_t *p,size_t len,size_t &off,char *out,size_t cap) {
   if (!p || !out || cap<2 || off>=len) return false;
   size_t pos=off, used=0, resume=0; bool jumped=false; unsigned jumps=0;
@@ -157,54 +156,60 @@ static inline bool networkDiagReadName(const uint8_t *p,size_t len,size_t &off,c
   }
   return false;
 }
-static inline bool networkDiagCnameChain(const uint8_t *p,size_t len,const char *qname,
-                                         char *out,size_t cap) {
-  if(!p||!qname||!out||cap==0||len<12)return false;
-  out[0]='\0'; const uint16_t qd=(uint16_t)((p[4]<<8)|p[5]), an=(uint16_t)((p[6]<<8)|p[7]);
-  if(!an||qd==0)return true;
-  size_t off=12; char ignored[NETWORK_DIAG_NAME_MAX+1];
-  for(uint16_t i=0;i<qd;i++){if(!networkDiagReadName(p,len,off,ignored,sizeof(ignored))||off+4>len)return false;off+=4;}
-  struct Pair{char owner[NETWORK_DIAG_NAME_MAX+1];char target[NETWORK_DIAG_NAME_MAX+1];};
-  // Runtime caller is the single DNS responder task; keep the CNAME index off its 8 KiB stack.
-  static Pair pairs[9] = {}; // ninth entry detects an over-eight-hop chain
-  uint8_t count=0;
+
+// Decode a single CNAME mapping by rescanning the bounded DNS answer section.
+// Rescanning avoids a multi-kilobyte static index in scarce internal RAM.
+static inline int8_t networkDiagFindCname(const uint8_t *p,size_t len,const char *ownerName,
+                                          char *target,size_t targetCap) {
+  if(!p||!ownerName||!target||targetCap<2||len<12)return -1;
+  const uint16_t qd=(uint16_t)((p[4]<<8)|p[5]),an=(uint16_t)((p[6]<<8)|p[7]);
+  size_t off=12; char name[NETWORK_DIAG_NAME_MAX+1];
+  for(uint16_t i=0;i<qd;i++){
+    if(!networkDiagReadName(p,len,off,name,sizeof(name))||off+4>len)return -1;
+    off+=4;
+  }
   for(uint16_t i=0;i<an;i++){
-    char owner[NETWORK_DIAG_NAME_MAX+1]; if(!networkDiagReadName(p,len,off,owner,sizeof(owner))||off+10>len)return false;
-    const uint16_t type=(uint16_t)((p[off]<<8)|p[off+1]), cls=(uint16_t)((p[off+2]<<8)|p[off+3]);
+    char owner[NETWORK_DIAG_NAME_MAX+1];
+    if(!networkDiagReadName(p,len,off,owner,sizeof(owner))||off+10>len)return -1;
+    const uint16_t type=(uint16_t)((p[off]<<8)|p[off+1]);
+    const uint16_t cls=(uint16_t)((p[off+2]<<8)|p[off+3]);
     const uint16_t rdlen=(uint16_t)((p[off+8]<<8)|p[off+9]); off+=10;
-    if(off+rdlen>len)return false;
-    if(type==5&&cls==1&&count<9){
+    if(off+rdlen>len)return -1;
+    if(type==5&&cls==1&&!strcmp(owner,ownerName)){
       size_t roff=off;
-      if(!networkDiagReadName(p,len,roff,pairs[count].target,sizeof(pairs[count].target)))return false;
-      if(roff>off+rdlen)return false;
-      strncpy(pairs[count].owner,owner,sizeof(pairs[count].owner)-1);
-      ++count;
+      if(!networkDiagReadName(p,len,roff,target,targetCap)||roff>off+rdlen)return -1;
+      return 1;
     }
     off+=rdlen;
   }
-  char current[NETWORK_DIAG_NAME_MAX+1]; strncpy(current,qname,sizeof(current)-1); current[sizeof(current)-1]='\0';
-  bool truncated=false;
-  for(uint8_t depth=0;depth<8;depth++){
-    int match=-1; for(uint8_t i=0;i<count;i++)if(!strcmp(pairs[i].owner,current)){match=i;break;}
-    if(match<0)break;
-    const char *target=pairs[match].target;
+  return 0;
+}
+static inline bool networkDiagCnameChain(const uint8_t *p,size_t len,const char *qname,
+                                         char *out,size_t cap) {
+  if(!p||!qname||!out||cap==0||len<12)return false;
+  out[0]='\0';
+  const uint16_t qd=(uint16_t)((p[4]<<8)|p[5]),an=(uint16_t)((p[6]<<8)|p[7]);
+  if(!an||qd==0)return true;
+  char current[NETWORK_DIAG_NAME_MAX+1],target[NETWORK_DIAG_NAME_MAX+1];
+  strncpy(current,qname,sizeof(current)-1);current[sizeof(current)-1]='\0';
+  uint8_t depth=0;
+  for(;depth<8;depth++){
+    const int8_t found=networkDiagFindCname(p,len,current,target,sizeof(target));
+    if(found<0)return false;
+    if(!found)return true;
     const size_t added=(out[0]?4u:strlen(current)+4u)+strlen(target);
     if(strlen(out)+added>=cap){
       if(!out[0]){strncpy(out,current,cap-1);out[cap-1]='\0';}
-      const char *marker=out[0]?" -> ...":"...";
-      const size_t used=strlen(out), markLen=strlen(marker);
-      if(used+markLen<cap)strcat(out,marker);
-      truncated=true; break;
+      const size_t used=strlen(out); if(used+8u<cap)strcat(out," -> ...");
+      return true;
     }
     if(!out[0]){strcat(out,current);strcat(out," -> ");}
     else strcat(out," -> ");
     strcat(out,target);
     strncpy(current,target,sizeof(current)-1);current[sizeof(current)-1]='\0';
   }
-  if(!truncated){
-    for(uint8_t i=0;i<count;i++)if(!strcmp(pairs[i].owner,current)){
-      const size_t used=strlen(out); if(used+8u<cap)strcat(out," -> ..."); break;
-    }
-  }
+  const int8_t more=networkDiagFindCname(p,len,current,target,sizeof(target));
+  if(more<0)return false;
+  if(more>0){const size_t used=strlen(out); if(used+8u<cap)strcat(out," -> ...");}
   return true;
 }

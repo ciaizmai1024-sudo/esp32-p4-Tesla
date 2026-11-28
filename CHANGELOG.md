@@ -1,4 +1,9 @@
-# P4-CAN Universal v3.36.0 — Unreleased (Network diagnostics)
+# P4-CAN Universal v3.36.1 — Unreleased (Network boot memory hotfix)
+
+- Move the 64-entry DNS diagnostic ring from internal DRAM to PSRAM. If PSRAM allocation fails, disable only DNS history/export and keep AP/STA startup available; do not fall back to a large internal-RAM allocation.
+- Rescan the bounded DNS answer section for CNAME links instead of reserving a multi-kilobyte internal static index.
+
+# P4-CAN Universal v3.36.0 — Network diagnostics
 
 - Add AP/STA diagnostic addresses: AP IP/DNS service and DHCP gateway, STA IP, upstream DNS servers and gateway. AP DHCP DNS is shown as manual/unknown because the firmware does not configure it.
 - Add a bounded RAM-only ring for DNS questions received by the AP DNS responder, including allowed and blocked names, client, phase, cache/upstream result, RCODE, elapsed time, timeout, retry count and parsed CNAME chain. Add manual idle/login/browse/play phase markers, clear, copy and CSV export.

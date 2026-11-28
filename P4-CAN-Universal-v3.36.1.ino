@@ -1,4 +1,4 @@
-// P4-CAN Universal v3.36.0 - Model 3/Y / Model YL firmware
+// P4-CAN Universal v3.36.1 - Model 3/Y / Model YL firmware
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -80,7 +80,7 @@
 #include "text_format_arduino.h"
 #include "json_writer_arduino.h"
 
-#define FW_VERSION "v3.36.0"
+#define FW_VERSION "v3.36.1"
 
 #include "continuous_ap_fsm_pure.h"
 #include "p4can_core_state.h"
@@ -107,6 +107,9 @@ void setup() {
   bootTime = millis();
   Serial.begin(115200);
   delay(300);
+  // Keep the large RAM-only DNS history out of scarce internal RAM. Diagnostics
+  // degrade to unavailable if PSRAM allocation fails; networking must still boot.
+  (void)networkDiagRuntimeInit();
   if (!p4NetworkPrepare())
     Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
   canUsbLoadMode();

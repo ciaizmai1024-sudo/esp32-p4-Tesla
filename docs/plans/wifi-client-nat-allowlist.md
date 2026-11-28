@@ -68,7 +68,7 @@
 | `web_api.h` | 新增接口（见 §6）；NVS 读写；白名单管理 |
 | 新增 `wifi_client_pure.h` | SSID 校验（1–32 字节、无控制字符）、退避计算、状态枚举、白名单域名匹配（纯函数，便于宿主机测试） |
 | 新增 `dns_allowlist.h` | DNS 服务（仅解析白名单域名） |
-| `P4-CAN-Universal-v3.36.0.ino` | 启动时调用 STA 自动连接、DNS 服务启动 |
+| `P4-CAN-Universal-v3.36.1.ino` | 启动时调用 STA 自动连接、DNS 服务启动 |
 | `dashboard_source.html` 与 `zh-CN/...` | 设置中新增“Wi-Fi 客户端”与“上网白名单”面板 |
 | `index_html.h` | 运行 `tools/build_dashboard.py` 重新生成 |
 | `tests/` | 新增宿主机测试：SSID 校验、域名匹配、退避时间、状态机 |

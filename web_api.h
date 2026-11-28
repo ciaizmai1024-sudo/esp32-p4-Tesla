@@ -6,28 +6,39 @@
 #include <stdarg.h>
 #include <new>
 #include <mbedtls/sha256.h>
+#include <esp_heap_caps.h>
 #include "text_format_arduino.h"
 
 static portMUX_TYPE networkDiagMux = portMUX_INITIALIZER_UNLOCKED;
-static NetworkDiagLog networkDiagLog = {};
+static NetworkDiagLog *networkDiagLog = nullptr;
+static bool networkDiagRuntimeInit() {
+  if (networkDiagLog) return true;
+  networkDiagLog = (NetworkDiagLog *)heap_caps_calloc(1, sizeof(NetworkDiagLog), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return networkDiagLog != nullptr;
+}
 static uint32_t networkDiagAppendDns(uint32_t atMs, uint32_t clientAddr, uint16_t clientPort,
                                      uint16_t qtype, const char *qname, uint8_t outcome) {
+  if (!networkDiagLog) return 0;
   portENTER_CRITICAL(&networkDiagMux);
-  const uint32_t seq=networkDiagAppend(networkDiagLog,atMs,clientAddr,clientPort,qtype,qname,outcome);
+  const uint32_t seq=networkDiagAppend(*networkDiagLog,atMs,clientAddr,clientPort,qtype,qname,outcome);
   portEXIT_CRITICAL(&networkDiagMux); return seq;
 }
 static bool networkDiagUpdateRecord(uint32_t seq,uint8_t outcome,uint8_t rcode,uint32_t elapsed,uint8_t retries,const char *chain) {
-  portENTER_CRITICAL(&networkDiagMux); const bool ok=networkDiagUpdate(networkDiagLog,seq,outcome,rcode,elapsed,retries,chain); portEXIT_CRITICAL(&networkDiagMux); return ok;
+  if (!networkDiagLog) return false;
+  portENTER_CRITICAL(&networkDiagMux); const bool ok=networkDiagUpdate(*networkDiagLog,seq,outcome,rcode,elapsed,retries,chain); portEXIT_CRITICAL(&networkDiagMux); return ok;
 }
 static bool networkDiagReadRecord(uint32_t seq,NetworkDiagRecord &out) {
-  portENTER_CRITICAL(&networkDiagMux); const bool ok=networkDiagRead(networkDiagLog,seq,out); portEXIT_CRITICAL(&networkDiagMux); return ok;
+  if (!networkDiagLog) return false;
+  portENTER_CRITICAL(&networkDiagMux); const bool ok=networkDiagRead(*networkDiagLog,seq,out); portEXIT_CRITICAL(&networkDiagMux); return ok;
 }
 static void networkDiagMeta(uint32_t &total,uint32_t &overwritten,uint32_t &oldest,uint32_t &latest,uint8_t &phase) {
-  portENTER_CRITICAL(&networkDiagMux); total=networkDiagLog.total; overwritten=networkDiagLog.overwritten; oldest=networkDiagOldest(networkDiagLog); latest=networkDiagLatest(networkDiagLog); phase=networkDiagLog.phase; portEXIT_CRITICAL(&networkDiagMux);
+  if (!networkDiagLog) { total=overwritten=oldest=latest=0; phase=NETWORK_DIAG_PHASE_IDLE; return; }
+  portENTER_CRITICAL(&networkDiagMux); total=networkDiagLog->total; overwritten=networkDiagLog->overwritten; oldest=networkDiagOldest(*networkDiagLog); latest=networkDiagLatest(*networkDiagLog); phase=networkDiagLog->phase; portEXIT_CRITICAL(&networkDiagMux);
 }
-static void networkDiagClearLog() { portENTER_CRITICAL(&networkDiagMux); networkDiagClear(networkDiagLog); portEXIT_CRITICAL(&networkDiagMux); }
+static void networkDiagClearLog() { if (!networkDiagLog) return; portENTER_CRITICAL(&networkDiagMux); networkDiagClear(*networkDiagLog); portEXIT_CRITICAL(&networkDiagMux); }
 static uint32_t networkDiagSelectPhase(uint8_t phase) {
-  portENTER_CRITICAL(&networkDiagMux); const uint32_t seq=networkDiagAppendPhase(networkDiagLog,millis(),phase); portEXIT_CRITICAL(&networkDiagMux); return seq;
+  if (!networkDiagLog) return 0;
+  portENTER_CRITICAL(&networkDiagMux); const uint32_t seq=networkDiagAppendPhase(*networkDiagLog,millis(),phase); portEXIT_CRITICAL(&networkDiagMux); return seq;
 }
 #include "dns_allowlist.h"
 
@@ -2503,6 +2514,8 @@ static String networkDiagStatusJson() {
   jw.string("apDnsService",String(s.apIp)+":53"); jw.string("apDhcpDns","manual/unknown (not changed by firmware)");
   jw.string("staIp",s.staIp); jw.string("staGateway",s.staGateway); jw.string("staDnsPrimary",s.staDns0); jw.string("staDnsSecondary",s.staDns1);
   jw.string("dhcpServer",s.dhcpState); jw.string("phase",networkDiagPhaseText(phase));
+  jw.boolean("logAvailable",networkDiagLog!=nullptr); jw.u32("logCapacity",NETWORK_DIAG_CAPACITY);
+  jw.string("logStorage",networkDiagLog?"PSRAM":"unavailable");
   jw.u32("logRecords",total); jw.u32("logOverwritten",overwritten); jw.u32("oldestSeq",oldest); jw.u32("latestSeq",latest);
   jw.boolean("flow443Observable",false); jw.string("flow443Status","unsupported");
   jw.string("flow443Reason","ESP-Hosted NAPT exposes no per-flow API; passive C6 capture is disabled to protect the shared radio.");
@@ -2556,9 +2569,11 @@ static void httpNetworkDiagSetPhase() {
   networkDiagSelectPhase(phase); server.send(200,"application/json",networkDiagStatusJson());
 }
 static void httpNetworkDiagCsv() {
+  if(!networkDiagLog){server.send(503,"text/plain","Network diagnostic log unavailable (PSRAM allocation failed)");return;}
   uint32_t total=0,overwritten=0,oldest=0,latest=0; uint8_t phase=0; networkDiagMeta(total,overwritten,oldest,latest,phase);
   server.sendHeader("Cache-Control","no-store"); server.sendHeader("Content-Disposition","attachment; filename=\"P4-CAN_NETWORK_DIAGNOSTICS.csv\"");
-  server.setContentLength(CONTENT_LENGTH_UNKNOWN); server.send(200,"text/csv; charset=utf-8", "seq,uptime_ms,event,client_ip,client_port,phase,qname,qtype,outcome,rcode,elapsed_ms,retries,cname_chain\r\n");
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200,"text/csv; charset=utf-8", "seq,uptime_ms,event,client_ip,client_port,phase,qname,qtype,outcome,rcode,elapsed_ms,retries,cname_chain\r\n");
   uint32_t seq=oldest;
   while(seq&&seq<=latest){
     NetworkDiagRecord e={};

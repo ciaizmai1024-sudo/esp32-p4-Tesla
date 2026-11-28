@@ -1,4 +1,4 @@
-# P4-CAN Universal Unlock v3.36.0
+# P4-CAN Universal Unlock v3.36.1
 
 [![Build OTA Firmware](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml/badge.svg)](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml)
 
@@ -7,6 +7,10 @@
 **注意：2026.20 更新之前的车辆版本无法正常工作。**
 
 ## 版本更新
+
+**3.36.1（网络启动内存修复）**
+- 将 DNS 诊断环形日志移入 PSRAM，避免占用内部 RAM 影响网络/任务启动。
+- PSRAM 不可用时仅关闭诊断日志，不阻止 AP/STA 网络启动。
 
 **3.36.0（网络诊断）**
 - 新增 AP/STA 网络诊断：显示接口 IP、STA 上游 DNS 和 DHCP 网关。

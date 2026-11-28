@@ -1,4 +1,4 @@
-# v3.36.0 硬件验证计划
+# v3.36.x 硬件验证计划
 
 **HARDWARE_VALIDATION = NOT_RUN**
 

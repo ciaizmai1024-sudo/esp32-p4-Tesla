@@ -2,7 +2,7 @@
 
 ## 安全与观测范围
 
-- 仅记录到达 P4-CAN AP DNS responder（UDP/53）的、可解析 question 的 DNS 请求；这是 RAM-only 固定容量 64 条环形日志。日志满后覆盖最旧记录，并报告覆盖数。
+- 仅记录到达 P4-CAN AP DNS responder（UDP/53）的、可解析 question 的 DNS 请求；这是固定容量 64 条 RAM 环形日志，v3.36.1 起由 PSRAM 承载以避免挤占内部 DRAM。日志满后覆盖最旧记录，并报告覆盖数；PSRAM 分配失败时禁用日志，不应阻断网络启动。
 - 不拦截/重定向外部 DNS，不观察 DoH、客户端缓存命中、直连 IP 或未发往 AP DNS 的请求。日志不持久化；清空、重启或断电会丢失。
 - 不自动访问 Apple 服务。`login`、`browse`、`play` 阶段由用户手动标记；事件时间为设备 uptime 毫秒，不是墙上时钟。
 - 当前管理 HTTP 没有认证；任何能连入 AP 的客户端都可能读取诊断 API。日志包含客户端 IP 与域名，勿在不可信网络或涉及他人隐私的环境中采集。
@@ -19,7 +19,7 @@
 
 ## HTTP API
 
-- `GET /api/network/diag/status`：接口地址、DHCP 状态、当前阶段、环形日志覆盖情况及 443 可观测性声明。
+- `GET /api/network/diag/status`：接口地址、DHCP 状态、当前阶段、环形日志覆盖情况及 443 可观测性声明；`logAvailable=false` 表示 PSRAM 日志缓冲不可用。
 - `GET /api/network/diag/events?since=N`：最多 24 条事件；首次省略 `since` 时返回最新记录，之后可用 `nextSince` 轮询。
 - `POST /api/network/diag/phase`，表单 `phase=idle|login|browse|play`：切换手动阶段并写入阶段标记。
 - `POST /api/network/diag/clear`：只清网络诊断日志；不改变 DNS policy、缓存、无线状态或车辆控制状态。
@@ -30,5 +30,5 @@ CNAME 解析支持 DNS 名称压缩并最多跟踪 8 跳；日志字段有界，
 ## 验证状态
 
 - `HOST_TESTS = PASS`：日志环形覆盖/清空、阶段、事务关联、压缩 CNAME 解析/截断及 Dashboard 行为。
-- `FIRMWARE_BUILD = PASS`：v3.36.0 中文 REV3.X 与 REV1.X OTA 实际编译。
+- `FIRMWARE_BUILD = PASS`：v3.36.1 中文 REV3.X 与 REV1.X OTA 实际编译；编译期内部 RAM 占用 57%（约 139 KB 留给运行时），DNS 环形日志改由 PSRAM 承载。
 - `HARDWARE_VALIDATION = NOT_RUN`：无实体板卡；未执行 OTA、台架网络或恢复流程验证。
