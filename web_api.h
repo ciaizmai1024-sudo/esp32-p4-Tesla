@@ -1,6 +1,6 @@
 #include "r79_timing_web.h"
 #include "wifi_boot_sta.h"
-#include "dns_allowlist.h"
+#include "network_diag_pure.h"
 #pragma once
 #include "can_error_diag_macros.h"
 #include <stdarg.h>
@@ -8,9 +8,32 @@
 #include <mbedtls/sha256.h>
 #include "text_format_arduino.h"
 
+static portMUX_TYPE networkDiagMux = portMUX_INITIALIZER_UNLOCKED;
+static NetworkDiagLog networkDiagLog = {};
+static uint32_t networkDiagAppendDns(uint32_t atMs, uint32_t clientAddr, uint16_t clientPort,
+                                     uint16_t qtype, const char *qname, uint8_t outcome) {
+  portENTER_CRITICAL(&networkDiagMux);
+  const uint32_t seq=networkDiagAppend(networkDiagLog,atMs,clientAddr,clientPort,qtype,qname,outcome);
+  portEXIT_CRITICAL(&networkDiagMux); return seq;
+}
+static bool networkDiagUpdateRecord(uint32_t seq,uint8_t outcome,uint8_t rcode,uint32_t elapsed,uint8_t retries,const char *chain) {
+  portENTER_CRITICAL(&networkDiagMux); const bool ok=networkDiagUpdate(networkDiagLog,seq,outcome,rcode,elapsed,retries,chain); portEXIT_CRITICAL(&networkDiagMux); return ok;
+}
+static bool networkDiagReadRecord(uint32_t seq,NetworkDiagRecord &out) {
+  portENTER_CRITICAL(&networkDiagMux); const bool ok=networkDiagRead(networkDiagLog,seq,out); portEXIT_CRITICAL(&networkDiagMux); return ok;
+}
+static void networkDiagMeta(uint32_t &total,uint32_t &overwritten,uint32_t &oldest,uint32_t &latest,uint8_t &phase) {
+  portENTER_CRITICAL(&networkDiagMux); total=networkDiagLog.total; overwritten=networkDiagLog.overwritten; oldest=networkDiagOldest(networkDiagLog); latest=networkDiagLatest(networkDiagLog); phase=networkDiagLog.phase; portEXIT_CRITICAL(&networkDiagMux);
+}
+static void networkDiagClearLog() { portENTER_CRITICAL(&networkDiagMux); networkDiagClear(networkDiagLog); portEXIT_CRITICAL(&networkDiagMux); }
+static uint32_t networkDiagSelectPhase(uint8_t phase) {
+  portENTER_CRITICAL(&networkDiagMux); const uint32_t seq=networkDiagAppendPhase(networkDiagLog,millis(),phase); portEXIT_CRITICAL(&networkDiagMux); return seq;
+}
+#include "dns_allowlist.h"
+
 // Web task consumes an atomic snapshot; all Wi-Fi/Hosted calls belong to the network manager.
 struct WifiNetworkSnapshot {
-  char phase[24], apSsid[33], apPassword[64], apIp[16], staState[16], staSsid[33], staIp[16], naptState[16];
+  char phase[24], apSsid[33], apPassword[64], apIp[16], apGateway[16], staState[16], staSsid[33], staIp[16], staGateway[16], staDns0[16], staDns1[16], dhcpState[16], naptState[16];
   uint32_t wifiMode, apClients, staFailures, naptFailures, naptAttempts, apEpoch;
   uint32_t staRecoveryActions, staRecoveryFailures, apStopEvents, apClientDisconnectEvents, staDisconnectEvents;
   uint32_t eventLatestSeq, eventOldestSeq, hostVersion[3], slaveVersion[3];
@@ -2385,9 +2408,22 @@ static void wifiNetworkSnapshotPublish() {
   snprintf(next.apSsid,sizeof(next.apSsid),"%s",apSsid.c_str());
   snprintf(next.apPassword,sizeof(next.apPassword),"%s",apPassword.c_str());
   snprintf(next.apIp,sizeof(next.apIp),"%s",WiFi.softAPIP().toString().c_str());
+  esp_netif_t *apNetif=wifiBootStaApNetif(); esp_netif_ip_info_t apIpInfo={};
+  if(apNetif&&esp_netif_get_ip_info(apNetif,&apIpInfo)==ESP_OK){
+    snprintf(next.apIp,sizeof(next.apIp),"%s",IPAddress(apIpInfo.ip.addr).toString().c_str());
+    snprintf(next.apGateway,sizeof(next.apGateway),"%s",IPAddress(apIpInfo.gw.addr).toString().c_str());
+  }
   snprintf(next.staState,sizeof(next.staState),"%s",wifiBootStaStateName());
   snprintf(next.staSsid,sizeof(next.staSsid),"%s",wifiBootStaSsid);
   snprintf(next.staIp,sizeof(next.staIp),"%s",WiFi.localIP().toString().c_str());
+  esp_netif_t *staNetif=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"); esp_netif_ip_info_t staIpInfo={};
+  if(staNetif&&esp_netif_get_ip_info(staNetif,&staIpInfo)==ESP_OK)snprintf(next.staGateway,sizeof(next.staGateway),"%s",IPAddress(staIpInfo.gw.addr).toString().c_str());
+  esp_netif_dns_info_t dnsInfo={};
+  if(staNetif&&esp_netif_get_dns_info(staNetif,ESP_NETIF_DNS_MAIN,&dnsInfo)==ESP_OK)snprintf(next.staDns0,sizeof(next.staDns0),"%s",IPAddress(dnsInfo.ip.u_addr.ip4.addr).toString().c_str());
+  memset(&dnsInfo,0,sizeof(dnsInfo));
+  if(staNetif&&esp_netif_get_dns_info(staNetif,ESP_NETIF_DNS_BACKUP,&dnsInfo)==ESP_OK)snprintf(next.staDns1,sizeof(next.staDns1),"%s",IPAddress(dnsInfo.ip.u_addr.ip4.addr).toString().c_str());
+  esp_netif_dhcp_status_t dhcpStatus=ESP_NETIF_DHCP_INIT;
+  if(apNetif&&esp_netif_dhcps_get_status(apNetif,&dhcpStatus)==ESP_OK)snprintf(next.dhcpState,sizeof(next.dhcpState),"%s",dhcpStatus==ESP_NETIF_DHCP_STARTED?"started":dhcpStatus==ESP_NETIF_DHCP_STOPPED?"stopped":"init");
   const bool connected=WiFi.status()==WL_CONNECTED;
   next.valid=true; next.wifiMode=(uint32_t)WiFi.getMode(); next.apUp=wifiBootStaApUp();
   next.apHealthy=next.apUp; next.apClients=(uint32_t)WiFi.softAPgetStationNum();
@@ -2458,6 +2494,87 @@ static String networkStatusJson() {
   jw.u32("eventOldestSeq",netEventOldestSeq(netEventLog)); jw.u32("freeHeap",ESP.getFreeHeap());
   jw.u32("minFreeHeap",ESP.getMinFreeHeap()); jw.u32("freePsram",ESP.getFreePsram()); jw.finish(); return j;
 }
+static String networkDiagStatusJson() {
+  const WifiNetworkSnapshot s=wifiNetworkSnapshotRead();
+  uint32_t total=0,overwritten=0,oldest=0,latest=0; uint8_t phase=0;
+  networkDiagMeta(total,overwritten,oldest,latest,phase);
+  String j; JsonWriterArduino jw(j);
+  jw.u32("uptimeMs",(uint32_t)millis()); jw.string("apIp",s.apIp); jw.string("apDhcpGateway",s.apGateway);
+  jw.string("apDnsService",String(s.apIp)+":53"); jw.string("apDhcpDns","manual/unknown (not changed by firmware)");
+  jw.string("staIp",s.staIp); jw.string("staGateway",s.staGateway); jw.string("staDnsPrimary",s.staDns0); jw.string("staDnsSecondary",s.staDns1);
+  jw.string("dhcpServer",s.dhcpState); jw.string("phase",networkDiagPhaseText(phase));
+  jw.u32("logRecords",total); jw.u32("logOverwritten",overwritten); jw.u32("oldestSeq",oldest); jw.u32("latestSeq",latest);
+  jw.boolean("flow443Observable",false); jw.string("flow443Status","unsupported");
+  jw.string("flow443Reason","ESP-Hosted NAPT exposes no per-flow API; passive C6 capture is disabled to protect the shared radio.");
+  jw.finish(); return j;
+}
+
+static String networkDiagEventsJson(uint32_t since) {
+  uint32_t total=0,overwritten=0,oldest=0,latest=0; uint8_t phase=0; networkDiagMeta(total,overwritten,oldest,latest,phase);
+  uint32_t first=oldest;
+  if(since){first=since+1u;if(oldest&&first<oldest)first=oldest;}
+  else if(latest>24u){first=latest-23u;if(oldest&&first<oldest)first=oldest;}
+  String rows="["; uint8_t count=0; uint32_t seq=first;
+  while(seq && seq<=latest && count<24){
+    NetworkDiagRecord e={};
+    if(networkDiagReadRecord(seq,e)){
+      if(count++)rows+=',';
+      String item; JsonWriterArduino iw(item);
+      iw.u32("seq",e.seq); iw.u32("atMs",e.atMs); iw.string("event",e.type==NETWORK_DIAG_PHASE?"phase":"dns");
+      iw.string("clientIp",IPAddress(e.clientAddr).toString()); iw.u32("clientPort",e.clientPort);
+      iw.string("phase",networkDiagPhaseText(e.phase));
+      iw.string("qname",escapedTextArduino(e.qname,strlen(e.qname),JsonTextPolicy::Research));
+      iw.string("qtype",networkDiagQtypeText(e.qtype));
+      iw.string("outcome",e.type==NETWORK_DIAG_PHASE?"phase":networkDiagOutcomeText(e.outcome));
+      iw.u32("rcode",e.rcode); iw.u32("elapsedMs",e.elapsedMs); iw.u32("retries",e.retries);
+      iw.string("cnameChain",escapedTextArduino(e.cnameChain,strlen(e.cnameChain),JsonTextPolicy::Research)); iw.finish(); rows+=item;
+    }
+    if(seq==latest)break; ++seq;
+  }
+  rows+=']'; String j; JsonWriterArduino jw(j);
+  jw.u32("oldestSeq",oldest); jw.u32("latestSeq",latest); jw.u32("nextSince",latest); jw.u32("missed",since&&oldest&&since+1u<oldest?oldest-(since+1u):0u);
+  jw.raw("events",rows); jw.finish(); return j;
+}
+static String networkDiagCsvQuote(const char *s) {
+  String out="\""; if(s)for(;*s;++s){if(*s=='\"')out+='\"';out+=*s;} out+='\"'; return out;
+}
+static void httpNetworkDiagStatus() {
+  server.sendHeader("Cache-Control","no-store"); server.send(200,"application/json",networkDiagStatusJson());
+}
+static void httpNetworkDiagEvents() {
+  const uint32_t since=server.hasArg("since")?(uint32_t)server.arg("since").toInt():0u;
+  server.sendHeader("Cache-Control","no-store"); server.send(200,"application/json",networkDiagEventsJson(since));
+}
+static void httpNetworkDiagClear() {
+  networkDiagClearLog(); server.send(200,"application/json",networkDiagStatusJson());
+}
+static void httpNetworkDiagSetPhase() {
+  uint8_t phase=0;
+  if(!server.hasArg("phase")||!networkDiagParsePhase(server.arg("phase").c_str(),phase)){
+    server.send(400,"application/json","{\"ok\":false,\"error\":\"phase must be idle, login, browse, or play\"}"); return;
+  }
+  networkDiagSelectPhase(phase); server.send(200,"application/json",networkDiagStatusJson());
+}
+static void httpNetworkDiagCsv() {
+  uint32_t total=0,overwritten=0,oldest=0,latest=0; uint8_t phase=0; networkDiagMeta(total,overwritten,oldest,latest,phase);
+  server.sendHeader("Cache-Control","no-store"); server.sendHeader("Content-Disposition","attachment; filename=\"P4-CAN_NETWORK_DIAGNOSTICS.csv\"");
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN); server.send(200,"text/csv; charset=utf-8", "seq,uptime_ms,event,client_ip,client_port,phase,qname,qtype,outcome,rcode,elapsed_ms,retries,cname_chain\r\n");
+  uint32_t seq=oldest;
+  while(seq&&seq<=latest){
+    NetworkDiagRecord e={};
+    if(networkDiagReadRecord(seq,e)){
+      String row=String(e.seq)+","+String(e.atMs)+","+(e.type==NETWORK_DIAG_PHASE?"phase":"dns")+",";
+      row+=networkDiagCsvQuote(IPAddress(e.clientAddr).toString().c_str()); row+=","+String(e.clientPort)+",";
+      row+=networkDiagCsvQuote(networkDiagPhaseText(e.phase)); row+=","+networkDiagCsvQuote(e.qname); row+=",";
+      row+=networkDiagQtypeText(e.qtype); row+=","; row+=(e.type==NETWORK_DIAG_PHASE?"phase":networkDiagOutcomeText(e.outcome)); row+=",";
+      row+=String(e.rcode)+","+String(e.elapsedMs)+","+String(e.retries)+","+networkDiagCsvQuote(e.cnameChain)+"\r\n";
+      server.sendContent(row);
+    }
+    if(seq==latest)break; ++seq;
+  }
+  server.sendContent("");
+}
+
 // GET /api/network/events?since=N : events with seq > N (max 64), oldest first.
 // Event text is built from fixed names and integers only, so it needs no escaping.
 static void httpNetworkEvents() {
@@ -6997,6 +7114,11 @@ static void webTask(void *arg) {
   server.on("/api/wifi/status", HTTP_GET, httpWifiStatus);
   server.on("/api/network/status", HTTP_GET, httpNetworkStatus);
   server.on("/api/network/events", HTTP_GET, httpNetworkEvents);
+  server.on("/api/network/diag/status", HTTP_GET, httpNetworkDiagStatus);
+  server.on("/api/network/diag/events", HTTP_GET, httpNetworkDiagEvents);
+  server.on("/api/network/diag/clear", HTTP_POST, httpNetworkDiagClear);
+  server.on("/api/network/diag/phase", HTTP_POST, httpNetworkDiagSetPhase);
+  server.on("/api/network/diag.csv", HTTP_GET, httpNetworkDiagCsv);
   server.on("/api/wifi/apply", HTTP_POST, httpWifiApply);
   server.on("/api/wifi/sta/apply", HTTP_POST, httpWifiStaApply);
   server.on("/api/ota/status", HTTP_GET, httpOtaStatus);

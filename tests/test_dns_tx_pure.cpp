@@ -27,7 +27,7 @@ static void testServfailRoundTrip() {
 }
 
 static void testAllocateAndMatch() {
-  DnsTxTable t;
+  DnsTxTable t = {};
   const int a = dnsTxAllocate(t, 0x0A00A8C0u, 5353, 0x1234, "tesla.com", 1, 0xBEEF, 1000);
   assert(a >= 0 && t.e[a].txid == 0xBEEF && dnsTxInFlight(t) == 1);
   assert(dnsTxFindReply(t, 0xBEEF, "tesla.com", 1) == a);
@@ -40,7 +40,7 @@ static void testAllocateAndMatch() {
 
 // Concurrent queries for the same name keep separate IDs and clients.
 static void testConcurrentSameName() {
-  DnsTxTable t;
+  DnsTxTable t = {};
   const int a = dnsTxAllocate(t, 1, 1000, 7, "maps.example.org", 1, 500, 100);
   const int b = dnsTxAllocate(t, 2, 2000, 7, "maps.example.org", 1, 500, 100);
   assert(a >= 0 && b >= 0 && a != b);
@@ -50,7 +50,7 @@ static void testConcurrentSameName() {
 }
 
 static void testFullTableCountsDrops() {
-  DnsTxTable t;
+  DnsTxTable t = {};
   for (uint16_t i = 0; i < DNS_TX_CAPACITY; ++i)
     assert(dnsTxAllocate(t, 1, 1, i, "a.example.com", 1, (uint16_t)(100 + i), 1000) >= 0);
   assert(dnsTxAllocate(t, 1, 1, 99, "a.example.com", 1, 9, 1000) == -1);
@@ -60,7 +60,7 @@ static void testFullTableCountsDrops() {
 }
 
 static void testOverlongNameRejected() {
-  DnsTxTable t;
+  DnsTxTable t = {};
   char longName[DNS_TX_NAME_MAX + 8];
   memset(longName, 'a', sizeof(longName) - 1);
   longName[sizeof(longName) - 1] = '\0';
@@ -70,7 +70,7 @@ static void testOverlongNameRejected() {
 
 // Expiry: oldest deadline first; each expired entry counted once.
 static void testExpiryOrder() {
-  DnsTxTable t;
+  DnsTxTable t = {};
   const int late = dnsTxAllocate(t, 1, 1, 1, "late.example.com", 1, 10, 3000);
   const int early = dnsTxAllocate(t, 1, 1, 2, "early.example.com", 1, 20, 2000);
   assert(dnsTxNextExpired(t, 1999) == -1);
@@ -84,7 +84,7 @@ static void testExpiryOrder() {
 
 // The millis() counter wraps; deadlines must still order correctly.
 static void testWraparound() {
-  DnsTxTable t;
+  DnsTxTable t = {};
   const uint32_t base = 0xFFFFFF00u;
   const int s = dnsTxAllocate(t, 1, 1, 1, "wrap.example.com", 1, 5, base + 0x200u);
   assert(dnsTxNextExpired(t, base + 0x100u) == -1);

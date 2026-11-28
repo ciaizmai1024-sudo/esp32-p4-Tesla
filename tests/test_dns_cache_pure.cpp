@@ -63,7 +63,7 @@ static void testUncacheableReplies() {
 }
 
 static void testStoreLookupAndClientId() {
-  DnsCache c;
+  DnsCache c = {};
   uint8_t r[320], out[320];
   const uint32_t ttl[] = {60};
   const size_t n = buildReply(r, "maps.example.com", 0x1111, 0, 0x00, ttl, 1);
@@ -79,7 +79,7 @@ static void testStoreLookupAndClientId() {
 }
 
 static void testExpiry() {
-  DnsCache c;
+  DnsCache c = {};
   uint8_t r[320];
   const uint32_t ttl[] = {10};
   const size_t n = buildReply(r, "short.example.com", 1, 0, 0x00, ttl, 1);
@@ -91,7 +91,7 @@ static void testExpiry() {
 
 // Same key replaces; a full cache evicts expired entries before live ones.
 static void testReplaceAndEvictionOrder() {
-  DnsCache c;
+  DnsCache c = {};
   uint8_t r[320];
   const uint32_t ttl[] = {300};
   size_t n = buildReply(r, "keep.example.com", 1, 0, 0x00, ttl, 1);
@@ -117,7 +117,7 @@ static void testReplaceAndEvictionOrder() {
 }
 
 static void testFlush() {
-  DnsCache c;
+  DnsCache c = {};
   uint8_t r[320];
   const uint32_t ttl[] = {60};
   const size_t n = buildReply(r, "maps.example.com", 1, 0, 0x00, ttl, 1);

@@ -1,4 +1,4 @@
-# P4-CAN Universal Unlock v3.35.4
+# P4-CAN Universal Unlock v3.36.0
 
 [![Build OTA Firmware](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml/badge.svg)](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml)
 
@@ -7,6 +7,12 @@
 **注意：2026.20 更新之前的车辆版本无法正常工作。**
 
 ## 版本更新
+
+**3.36.0（网络诊断）**
+- 新增 AP/STA 网络诊断：显示接口 IP、STA 上游 DNS 和 DHCP 网关。
+- 新增有界 RAM DNS 请求日志，记录允许/拦截结果、上游 RCODE、耗时、超时、重试数和 CNAME 链；支持阶段标记、清空、复制和 CSV 导出。
+- Apple Music 登录、浏览歌单、播放歌曲由用户手动标记；固件不会自动访问 Apple 服务。
+- TCP/UDP 443 流量当前不可观测；DNS 日志不覆盖外部 DNS、DoH 或客户端缓存查询。
 
 **3.35.4（网络稳定性重构）**
 - 将 AP/STA/NAPT 网络操作移入独立 NetworkManagerTask；WebServer 读取线程安全状态快照，避免 Hosted RPC 阻塞 HTTP 管理服务。

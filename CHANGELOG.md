@@ -1,3 +1,9 @@
+# P4-CAN Universal v3.36.0 — Unreleased (Network diagnostics)
+
+- Add AP/STA diagnostic addresses: AP IP/DNS service and DHCP gateway, STA IP, upstream DNS servers and gateway. AP DHCP DNS is shown as manual/unknown because the firmware does not configure it.
+- Add a bounded RAM-only ring for DNS questions received by the AP DNS responder, including allowed and blocked names, client, phase, cache/upstream result, RCODE, elapsed time, timeout, retry count and parsed CNAME chain. Add manual idle/login/browse/play phase markers, clear, copy and CSV export.
+- Do not automatically contact Apple services. DNS observation does not include external DNS, DoH, or client-side cache hits. TCP/UDP 443 flow observation is explicitly unsupported; no radio sniffing is enabled.
+
 # P4-CAN Universal v3.35.4 — Unreleased (Network stability)
 
 - Add a dedicated `NetworkManagerTask` as the sole runtime owner of AP/STA/NAPT/DHCP operations and network commands. The WebServer starts without waiting for Hosted RPCs and reads immutable, mutex-protected network snapshots; a blocked Hosted call can delay recovery but no longer blocks HTTP/diagnostic servicing. STA credentials are persisted by handlers and reloaded by the manager, never queued.

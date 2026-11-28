@@ -132,13 +132,16 @@ static bool gDnsFaultSeen = false;
 // Sends one client query upstream. Returns true when the reply will be delivered
 // later by dnsAllowPumpUpstream(). Returns false when the query cannot be forwarded.
 static bool dnsAllowForwardAsync(IPAddress upstream, const uint8_t *q, size_t qlen,
-                                 const char *name, uint16_t qtype, IPAddress client, uint16_t clientPort) {
+                                 const char *name, uint16_t qtype, IPAddress client, uint16_t clientPort,
+                                 uint32_t diagSeq) {
   if (!gDnsUpOpen) gDnsUpOpen = gDnsUp.begin(0);
   if (!gDnsUpOpen) return false;
   const uint16_t clientId = (uint16_t)((q[0] << 8) | q[1]);
   const uint16_t txid = (uint16_t)esp_random();
-  const uint32_t deadline = millis() + DNS_ALLOW_UPSTREAM_TIMEOUT_MS;
-  const int slot = dnsTxAllocate(gDnsTx, (uint32_t)client, clientPort, clientId, name, qtype, txid, deadline);
+  const uint32_t startedMs = millis();
+  const uint32_t deadline = startedMs + DNS_ALLOW_UPSTREAM_TIMEOUT_MS;
+  const int slot = dnsTxAllocate(gDnsTx, (uint32_t)client, clientPort, clientId, name, qtype, txid,
+                                 deadline, startedMs, diagSeq);
   if (slot < 0) return false;
   uint8_t fwd[512];
   memcpy(fwd, q, qlen);
@@ -177,7 +180,13 @@ static void dnsAllowPumpUpstream(WiFiUDP &udp) {
     if (slot < 0) continue;
     const DnsTxEntry e = gDnsTx.e[slot];
     dnsTxRelease(gDnsTx, slot);
-    dnsCacheStore(gDnsCache, e.qname, e.qtype, resp, (size_t)got, millis());
+    const uint8_t rcode = (uint8_t)(resp[3] & 0x0F);
+    char cnameChain[NETWORK_DIAG_CNAME_MAX] = {};
+    (void)networkDiagCnameChain(resp, (size_t)got, e.qname, cnameChain, sizeof(cnameChain));
+    const uint32_t responseMs = millis();
+    networkDiagUpdateRecord(e.diagSeq, rcode == 0 ? NETWORK_DIAG_UPSTREAM : NETWORK_DIAG_UPSTREAM_RCODE,
+                            rcode, responseMs - e.startedMs, 0, cnameChain);
+    dnsCacheStore(gDnsCache, e.qname, e.qtype, resp, (size_t)got, responseMs);
     resp[0] = (uint8_t)(e.clientId >> 8);
     resp[1] = (uint8_t)(e.clientId & 0xFF);
     udp.beginPacket(IPAddress((uint32_t)e.clientAddr), e.clientPort);
@@ -194,6 +203,8 @@ static void dnsAllowExpirePending(WiFiUDP &udp) {
   while ((slot = dnsTxNextExpired(gDnsTx, millis())) >= 0) {
     const DnsTxEntry e = gDnsTx.e[slot];
     dnsTxRelease(gDnsTx, slot);
+    const uint32_t now = millis();
+    networkDiagUpdateRecord(e.diagSeq, NETWORK_DIAG_TIMEOUT, 2, now - e.startedMs, 0, nullptr);
     uint8_t out[512];
     const size_t olen = dnsTxBuildServfail(e.clientId, e.qname, e.qtype, out, sizeof(out));
     gDnsAllowUpstreamFail++;
@@ -213,6 +224,8 @@ static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
   uint16_t qtype = 0;
   size_t qend = 0;
   if (!dnsAllowParseQuestionPure(q, qlen, name, sizeof(name), &qtype, &qend)) return;
+  const uint32_t diagSeq = networkDiagAppendDns(millis(), (uint32_t)client, clientPort,
+                                                 qtype, name, NETWORK_DIAG_PENDING);
 
   bool enabled = true;
   static char rules[DNS_ALLOW_TEXT_MAX + 1];
@@ -220,9 +233,11 @@ static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
   size_t olen = 0;
   if (!dnsAllowSnapshot(enabled, rules, sizeof(rules))) {
     // Policy unavailable: fail closed rather than forwarding unfiltered.
+    networkDiagUpdateRecord(diagSeq, NETWORK_DIAG_POLICY_FAIL, 2, 0, 0, nullptr);
     olen = dnsAllowBuildRcodePure(q, qlen, qend, 2, out, sizeof(out));  // SERVFAIL
   } else if (!dnsAllowDecisionPure(enabled, rules, name)) {
     olen = dnsAllowBuildRcodePure(q, qlen, qend, 3, out, sizeof(out));  // NXDOMAIN
+    networkDiagUpdateRecord(diagSeq, NETWORK_DIAG_BLOCKED, 3, 0, 0, nullptr);
     dnsAllowRecordBlocked(name);
   } else {
     const uint16_t clientId = (uint16_t)((q[0] << 8) | q[1]);
@@ -230,13 +245,18 @@ static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
     const size_t hitLen = dnsCacheCopyFor(gDnsCache, hit, clientId, out, sizeof(out));
     if (hitLen > 0) {
       gDnsAllowAnsweredTotal++;
+      char cnameChain[NETWORK_DIAG_CNAME_MAX] = {};
+      (void)networkDiagCnameChain(out, hitLen, name, cnameChain, sizeof(cnameChain));
+      const uint8_t rcode=(uint8_t)(out[3]&0x0F);
+      networkDiagUpdateRecord(diagSeq,NETWORK_DIAG_CACHE,rcode,0,0,cnameChain);
       olen = hitLen;
     } else {
       const IPAddress upstream = WiFi.dnsIP(0);
-      if (WiFi.status() == WL_CONNECTED && upstream != IPAddress(0, 0, 0, 0) &&
-          dnsAllowForwardAsync(upstream, q, qlen, name, qtype, client, clientPort)) {
+      const bool hasUpstream=WiFi.status()==WL_CONNECTED && upstream!=IPAddress(0,0,0,0);
+      if (hasUpstream && dnsAllowForwardAsync(upstream, q, qlen, name, qtype, client, clientPort, diagSeq)) {
         return;  // answered by dnsAllowPumpUpstream() or dnsAllowExpirePending()
       }
+      networkDiagUpdateRecord(diagSeq,hasUpstream?NETWORK_DIAG_SEND_FAIL:NETWORK_DIAG_NO_UPSTREAM,2,0,0,nullptr);
       gDnsAllowUpstreamFail++;
       olen = dnsAllowBuildRcodePure(q, qlen, qend, 2, out, sizeof(out));  // SERVFAIL
     }

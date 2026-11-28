@@ -24,6 +24,8 @@ struct DnsTxEntry {
   uint16_t clientPort;
   uint32_t clientAddr;  // IPv4, network byte order as stored by the caller
   uint32_t deadlineMs;
+  uint32_t startedMs;
+  uint32_t diagSeq;
   char qname[DNS_TX_NAME_MAX + 1];
 };
 
@@ -43,7 +45,8 @@ static inline bool dnsTxTxidInUse(const DnsTxTable &t, uint16_t txid) {
 // Allocates a pending entry. Returns the slot, or -1 when full or the name is too long.
 // A colliding candidate ID is advanced until it is unique among pending entries.
 static inline int dnsTxAllocate(DnsTxTable &t, uint32_t clientAddr, uint16_t clientPort, uint16_t clientId,
-                                const char *qname, uint16_t qtype, uint16_t candidateTxid, uint32_t deadlineMs) {
+                                const char *qname, uint16_t qtype, uint16_t candidateTxid, uint32_t deadlineMs,
+                                uint32_t startedMs = 0, uint32_t diagSeq = 0) {
   if (!qname || strlen(qname) > DNS_TX_NAME_MAX) return -1;
   int slot = -1;
   for (uint8_t i = 0; i < DNS_TX_CAPACITY; ++i)
@@ -63,6 +66,8 @@ static inline int dnsTxAllocate(DnsTxTable &t, uint32_t clientAddr, uint16_t cli
   e.clientPort = clientPort;
   e.clientAddr = clientAddr;
   e.deadlineMs = deadlineMs;
+  e.startedMs = startedMs;
+  e.diagSeq = diagSeq;
   strncpy(e.qname, qname, DNS_TX_NAME_MAX);
   e.qname[DNS_TX_NAME_MAX] = '\0';
   return slot;
