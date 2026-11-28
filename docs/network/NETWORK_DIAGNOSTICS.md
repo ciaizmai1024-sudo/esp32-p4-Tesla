@@ -5,6 +5,7 @@
 - 仅记录到达 P4-CAN AP DNS responder（UDP/53）的、可解析 question 的 DNS 请求；这是 RAM-only 固定容量 64 条环形日志。日志满后覆盖最旧记录，并报告覆盖数。
 - 不拦截/重定向外部 DNS，不观察 DoH、客户端缓存命中、直连 IP 或未发往 AP DNS 的请求。日志不持久化；清空、重启或断电会丢失。
 - 不自动访问 Apple 服务。`login`、`browse`、`play` 阶段由用户手动标记；事件时间为设备 uptime 毫秒，不是墙上时钟。
+- 当前管理 HTTP 没有认证；任何能连入 AP 的客户端都可能读取诊断 API。日志包含客户端 IP 与域名，勿在不可信网络或涉及他人隐私的环境中采集。
 - TCP/UDP 443 流量观测为 `unsupported`。当前 ESP-Hosted NAPT 没有逐流 API；不启用 C6 promiscuous/sniffer，避免干扰共享射频。
 - AP IP 与 DHCP 网关来自 AP `esp_netif`；AP 提供的 DNS responder 地址显示为 AP IP:53。固件没有配置 AP DHCP DNS，因此 UI 明确显示 `manual/unknown`。STA DNS 地址和网关来自 STA `esp_netif`，STA 未连接时可能为空/0.0.0.0。
 
