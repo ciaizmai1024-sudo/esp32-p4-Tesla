@@ -82,7 +82,9 @@
 python3 tools/build_p4.py ota
 ```
 
-OTA 命令默认编译中文版页面。添加 `--english` 可编译英文版 OTA。脚本会将草图放置在 `p4live/src/P4-CAN-Universal-v3.35.3/`，将可复用的 Arduino 编译缓存保存在 `p4live/build/`，并将生成的 OTA 输出到 `p4live/out/`。`p4live/src/` 与 `p4live/build/` 已被 Git 忽略；本地提交保护可防止误提交可见的 `p4live/out/` 产物。仅在必须完整重编译时使用 `--clean`。
+OTA 命令默认编译中文版页面。添加 `--english` 可编译英文版 OTA。脚本会将草图放置在 `p4live/src/`，将可复用的 Arduino 编译缓存保存在 `p4live/build/`，并将生成的 OTA 输出到 `p4live/out/`。`p4live/src/` 与 `p4live/build/` 已被 Git 忽略；本地提交保护可防止误提交可见的 `p4live/out/` 产物。仅在必须完整重编译时使用 `--clean`。
+
+版本规则：每次固件构建任务开始前递增补丁号；同一任务中的 REV1.X/REV3.X 和中英文目标共用版本。全部目标成功后提交源代码与版本变更；失败时不提交、不重复递增。详见 [`docs/BUILD_POLICY.md`](docs/BUILD_POLICY.md)。
 
 GitHub Actions 会在推送到 `main` 或向 `main` 提交 Pull Request 时，自动生成中文版 `REV3.X` 与 `REV1.X` OTA 文件。可在工作流运行页面的 **Artifacts** 中下载固件及 SHA-256 校验文件，也可通过 **Run workflow** 手动运行。
 
