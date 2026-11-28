@@ -45,11 +45,34 @@ static void testPassword() {
 }
 
 static void testBackoff() {
-  assert(wifiClientBackoffMsPure(0) == 5000u);
-  assert(wifiClientBackoffMsPure(1) == 15000u);
-  assert(wifiClientBackoffMsPure(2) == 60000u);
-  assert(wifiClientBackoffMsPure(3) == 60000u);   // capped
-  assert(wifiClientBackoffMsPure(255) == 60000u);
+  assert(wifiClientBackoffMsPure(0) == 30000u);
+  assert(wifiClientBackoffMsPure(1) == 30000u);
+  assert(wifiClientBackoffMsPure(2) == 30000u);
+  assert(wifiClientBackoffMsPure(255) == 30000u);
+}
+
+static void testPeriodicJoinRetry() {
+  WifiClientState s=wifiClientInitPure(true,true);
+  assert(wifiClientBeginAttemptPure(s,1000,false));
+  assert(wifiClientOnFailedPure(s,21000));
+  wifiClientSchedulePeriodicRetryPure(s,21000,1000,30000);
+  assert(s.nextAttemptMs==31000u);  // 30 s between attempt starts, not after timeout
+  assert(!wifiClientBeginAttemptPure(s,30999,false));
+  assert(wifiClientBeginAttemptPure(s,31000,false));
+
+  // A late service tick schedules a full interval, never a burst of retries.
+  assert(wifiClientOnFailedPure(s,61000));
+  wifiClientSchedulePeriodicRetryPure(s,61000,31000,30000);
+  assert(s.nextAttemptMs==91000u);
+
+  // The fixed retry schedule remains wrap-safe.
+  WifiClientState w=wifiClientInitPure(true,true);
+  assert(wifiClientBeginAttemptPure(w,0xFFFFFFF0u,false));
+  assert(wifiClientOnFailedPure(w,0x00000004u));
+  wifiClientSchedulePeriodicRetryPure(w,0x00000004u,0xFFFFFFF0u,30u);
+  assert(w.nextAttemptMs==0x0000000Eu);
+  assert(!wifiClientBeginAttemptPure(w,0x0000000Du,false));
+  assert(wifiClientBeginAttemptPure(w,0x0000000Eu,false));
 }
 
 static void testStateConnectSuccess() {
@@ -82,22 +105,21 @@ static void testStateNoCredentials() {
 static void testStateRetryBackoff() {
   WifiClientState s = wifiClientInitPure(true, true);
   assert(wifiClientBeginAttemptPure(s, 0, false));
-  assert(wifiClientOnFailedPure(s, 0));                 // failure 1 -> wait 5 s
-  assert(s.phase == WIFI_CLIENT_RETRY_WAIT && s.failures == 1 && s.nextAttemptMs == 5000u);
-  assert(!wifiClientBeginAttemptPure(s, 4999, false));  // not due yet
-  assert(wifiClientBeginAttemptPure(s, 5000, false));   // due
-  assert(wifiClientOnFailedPure(s, 5000));              // failure 2 -> wait 15 s
-  assert(s.nextAttemptMs == 20000u);
-  assert(wifiClientBeginAttemptPure(s, 20000, false));
-  assert(wifiClientOnFailedPure(s, 20000));             // failure 3 -> wait 60 s
-  assert(s.nextAttemptMs == 80000u);
-  assert(wifiClientBeginAttemptPure(s, 80000, false));
-  assert(wifiClientOnFailedPure(s, 80000));             // failure 4 -> still 60 s (cap)
-  assert(s.nextAttemptMs == 140000u);
-  assert(!wifiClientBeginAttemptPure(s, 139999, false));
-  // Manual connect ignores the timer.
+  assert(wifiClientOnFailedPure(s, 0));                 // fixed 30 s retry cadence
+  assert(s.phase == WIFI_CLIENT_RETRY_WAIT && s.failures == 1 && s.nextAttemptMs == 30000u);
+  assert(!wifiClientBeginAttemptPure(s, 29999, false));
+  assert(wifiClientBeginAttemptPure(s, 30000, false));
+  assert(wifiClientOnFailedPure(s, 30000));
+  assert(s.nextAttemptMs == 60000u);
+  assert(wifiClientBeginAttemptPure(s, 60000, false));
+  assert(wifiClientOnFailedPure(s, 60000));
+  assert(s.nextAttemptMs == 90000u);
+  assert(wifiClientBeginAttemptPure(s, 90000, false));
+  assert(wifiClientOnFailedPure(s, 90000));
+  assert(s.nextAttemptMs == 120000u);
+  assert(!wifiClientBeginAttemptPure(s, 119999, false));
+  // Manual connect ignores the timer; success resets the failure count.
   assert(wifiClientBeginAttemptPure(s, 100000, true));
-  // Success resets the failure count.
   assert(wifiClientOnConnectedPure(s) && s.failures == 0);
 }
 
@@ -106,8 +128,8 @@ static void testStateManualRetryWhileAutoDisabled() {
   assert(wifiClientBeginAttemptPure(s, 0, true));
   assert(wifiClientOnFailedPure(s, 0));
   // Auto flag only controls the start from DISCONNECTED; a failed attempt keeps retrying.
-  assert(!wifiClientBeginAttemptPure(s, 4999, false));
-  assert(wifiClientBeginAttemptPure(s, 5000, false));
+  assert(!wifiClientBeginAttemptPure(s, 29999, false));
+  assert(wifiClientBeginAttemptPure(s, 30000, false));
 }
 
 static void testStateDropAndReconnect() {
@@ -116,10 +138,10 @@ static void testStateDropAndReconnect() {
   assert(wifiClientOnConnectedPure(s));
   assert(!wifiClientOnFailedPure(s, 100));              // not connecting: ignored
   assert(wifiClientOnLostPure(s, 10000));               // link dropped
-  assert(s.phase == WIFI_CLIENT_RETRY_WAIT && s.nextAttemptMs == 15000u);  // first step 5 s
+  assert(s.phase == WIFI_CLIENT_RETRY_WAIT && s.nextAttemptMs == 40000u);  // retry after 30 s
   assert(!wifiClientOnLostPure(s, 10001));              // already waiting
-  assert(!wifiClientBeginAttemptPure(s, 14999, false));
-  assert(wifiClientBeginAttemptPure(s, 15000, false));  // reconnect
+  assert(!wifiClientBeginAttemptPure(s, 39999, false));
+  assert(wifiClientBeginAttemptPure(s, 40000, false));  // reconnect
   assert(wifiClientOnConnectedPure(s));
 }
 
@@ -151,11 +173,10 @@ static void testStateMillisWrap() {
   WifiClientState s = wifiClientInitPure(true, true);
   const uint32_t nearWrap = 0xFFFFFFFFu - 1000u;
   assert(wifiClientBeginAttemptPure(s, nearWrap, false));
-  assert(wifiClientOnFailedPure(s, nearWrap));          // next = nearWrap + 5000 (wraps)
-  // Before the wrap point the retry is still not due, even though next is numerically smaller.
+  assert(wifiClientOnFailedPure(s, nearWrap));          // next = nearWrap + 30000 (wraps)
   assert(!wifiClientBeginAttemptPure(s, nearWrap + 1000u, false));
-  assert(!wifiClientBeginAttemptPure(s, nearWrap + 4999u, false));
-  assert(wifiClientBeginAttemptPure(s, nearWrap + 5000u, false));
+  assert(!wifiClientBeginAttemptPure(s, nearWrap + 29999u, false));
+  assert(wifiClientBeginAttemptPure(s, nearWrap + 30000u, false));
 }
 
 static void testLinkSync() {
@@ -163,11 +184,11 @@ static void testLinkSync() {
   WifiClientState s = wifiClientInitPure(true, true);
   assert(!wifiClientSyncLinkPure(s, true, 0));
   assert(s.phase == WIFI_CLIENT_CONNECTED && s.failures == 0);
-  // Drop reports true exactly once and schedules the 5 s first step.
+  // Drop reports true exactly once and schedules the 30 s retry.
   assert(wifiClientSyncLinkPure(s, false, 1000));
-  assert(s.phase == WIFI_CLIENT_RETRY_WAIT && s.nextAttemptMs == 6000u);
+  assert(s.phase == WIFI_CLIENT_RETRY_WAIT && s.nextAttemptMs == 31000u);
   assert(!wifiClientSyncLinkPure(s, false, 2000));  // still down: no new drop
-  assert(s.nextAttemptMs == 6000u);
+  assert(s.nextAttemptMs == 31000u);
   // Link returns while a retry is pending: back to CONNECTED.
   assert(!wifiClientSyncLinkPure(s, true, 3000));
   assert(s.phase == WIFI_CLIENT_CONNECTED);
@@ -289,6 +310,7 @@ int main() {
   testSsid();
   testPassword();
   testBackoff();
+  testPeriodicJoinRetry();
   testStateConnectSuccess();
   testStateNoAutoAtBoot();
   testStateNoCredentials();

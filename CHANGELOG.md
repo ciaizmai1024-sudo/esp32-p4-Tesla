@@ -1,4 +1,9 @@
-# P4-CAN Universal v3.36.3 — Unreleased (P0 network boot race mitigation)
+# P4-CAN Universal v3.37.0 — Unreleased (periodic phone-hotspot reconnect)
+
+- Reuse the existing Wireless SSID/password inputs and NVS credentials. Retry a directed STA join every 30 s while disconnected or after a failed attempt; a running attempt remains bounded by the existing 20 s timeout.
+- Do not launch an independent full-band scan while AP is active. ESP-Hosted C6 remains a shared single radio; AP stays available and BLE remains excluded while STA owns the radio. NAPT is enabled only after STA connection.
+
+# P4-CAN Universal v3.36.3 — P0 network boot race mitigation
 
 - Gate `WebServer::begin()` on a FreeRTOS AP/lwIP-ready event emitted only after the network manager successfully starts the AP. The old split-task path could start a TCP socket while the network manager had not initialized Hosted/netif/lwIP.
 - Network manager/web task allocation failures now degrade without intentionally rebooting. Keep the network manager retry path alive; no fixed delay is used as readiness synchronization.

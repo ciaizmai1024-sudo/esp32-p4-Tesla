@@ -1,4 +1,4 @@
-# P4-CAN Universal Unlock v3.36.3
+# P4-CAN Universal Unlock v3.37.0
 
 [![Build OTA Firmware](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml/badge.svg)](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml)
 
@@ -7,6 +7,10 @@
 **注意：2026.20 更新之前的车辆版本无法正常工作。**
 
 ## 版本更新
+
+**3.37.0（手机热点 STA 定时重试）**
+- Wireless 面板已有热点 SSID/密码输入与 NVS 保存；新增未连接时每 30 秒自动尝试加入已保存热点。
+- 采用定向连接尝试，不启动额外全频段扫描；保留 AP 优先、STA/BLE 射频互斥及 NAPT 仅在 STA 已连接后开启。
 
 **3.36.3（P0 网络启动竞态修复）**
 - WebServer 监听等待网络管理器发出 AP/lwIP 就绪事件，避免初始化期间创建 TCP socket。

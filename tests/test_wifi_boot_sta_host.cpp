@@ -194,19 +194,17 @@ static void testRuntimeDropAndApFallback() {
   assert(!wifiBootStaConnected);
 
   runUntil(t0 + 31000);
-  // Drop -> wait 5 s -> attempt at +5.5 s; it fails at +25.5 s (20 s window);
-  // the failure waits 5 s again (a drop restarts the backoff) -> attempt at +30.5 s.
-  assert(g_begins.size() == 2);
-  assert(g_begins[0] == t0 + 5500);
-  assert(g_begins[1] == t0 + 30500);
-  // AP fallback at downSince + 30 s, started exactly once.
+  // A dropped link schedules one directed join attempt 30 s after the drop.
+  assert(g_begins.size() == 1);
+  assert(g_begins[0] == t0 + 30500);
+  // AP fallback is due at the same 30 s boundary and starts exactly once.
   assert(g_apStarts.size() == 1);
   assert(g_apStarts[0] == t0 + 30500);
   assert(g_apUp && g_mode == WIFI_AP_STA);
 
-  // Hotspot back while the second attempt (started at +30.5 s) is running.
+  // Hotspot returns while the 30 s retry attempt is in progress.
   runUntil(t0 + 41000);
-  assert(g_begins.size() == 2);
+  assert(g_begins.size() == 1);
   setHotspot(true);
   runUntil(t0 + 42000);
   assert(wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTED);
@@ -214,7 +212,7 @@ static void testRuntimeDropAndApFallback() {
   assert(wifiBootStaPolicy.failures == 0);
   assert(wifiBootStaApFallbackStarted);
   assert(g_apStarts.size() == 1);  // no duplicate AP start
-  assert(g_begins.size() == 2);    // no reconnect spam while connected
+  assert(g_begins.size() == 1);    // no reconnect spam while connected
 }
 
 // Boot could not find the hotspot. The AP is started first (P0-03), then the
@@ -229,16 +227,17 @@ static void testBootFailureKeepsSingleAp() {
   assert(wifiBootStaPolicy.phase == WIFI_CLIENT_RETRY_WAIT && wifiBootStaPolicy.failures == 1);
   assert(g_begins.size() == 1 && g_begins[0] == 0u);
 
-  // Backoff after the first failure is 5 s (attempt at 25 s), then 15 s after the second.
-  runUntil(25000);
-  assert(g_begins.size() == 2 && g_begins[1] == 25000u);
-  runUntil(45000);
+  // The failed attempt started at 0; the next directed scan/join begins at 30 s.
+  runUntil(30000);
+  assert(g_begins.size() == 2 && g_begins[1] == 30000u);
+  assert(g_apStarts.empty() && g_apUp);  // existing AP remains up; no duplicate AP start
+  runUntil(50000);
   assert(wifiBootStaPolicy.phase == WIFI_CLIENT_RETRY_WAIT && wifiBootStaPolicy.failures == 2);
   runUntil(60000);
   assert(g_begins.size() == 3 && g_begins[2] == 60000u);
-  assert(g_apStarts.empty());     // service never opens a second AP
+  assert(g_apStarts.empty());  // no duplicate AP
 
-  // Hotspot returns during the third attempt: the join completes.
+  // Hotspot returns during the next periodic attempt: the join completes.
   setHotspot(true);
   runUntil(62000);
   assert(wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTED);
@@ -342,10 +341,12 @@ static void testSettleKeepsLatestDeadline() {
 static void testUplinkRecoveryAccounting() {
   resetAll(true);
   assert(bootJoin());
+  assert(wifiBootStaEnsureAp());  // isolate STA accounting from AP fallback
+  wifiBootStaApFallbackStarted=true;
   wifiBootStaRecovery = RecoveryState();
   setHotspot(false);
   runUntil(g_now + 500);       // drop observed
-  runUntil(g_now + 6000);      // reconnect attempt after the 5 s policy backoff
+  runUntil(g_now + WIFI_BOOT_STA_RETRY_INTERVAL_MS);  // fixed 30 s retry
   assert(wifiBootStaRecovery.totalActions == 1 && wifiBootStaRecovery.failures[RECOVERY_FAULT_STA] == 1);
   setHotspot(true);
   runUntil(g_now + 3000);      // hotspot back: link up

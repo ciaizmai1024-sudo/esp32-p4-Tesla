@@ -3,7 +3,7 @@
 状态：计划（部分实施）
 
 - 阶段 1 已完成：纯函数层 `wifi_client_pure.h` 与宿主机测试 `tests/test_wifi_client_pure.cpp`（SSID/密码校验、退避、STA 状态机、域名规范化、白名单整表校验与匹配）。覆盖 §7.1 全部项目，并通过 g++/clang++ `-Werror` 与 ASan/UBSan。
-- 阶段 2 部分完成：启动时加入热点并在失败时回退 AP（`wifi_boot_sta.h`，固件提交 `4efb965`）。本轮修复：断线后按 5/15/60 s 退避重连（状态机来自 `wifi_client_pure.h`），断开 30 s 后开启 AP 回退，AP 启动后保持开启，`/api/wifi/status` 增加 STA 字段。宿主机测试 `tests/test_wifi_boot_sta_host.cpp` 覆盖上述场景。
+- 阶段 2 部分完成：启动时加入热点并在失败时回退 AP（`wifi_boot_sta.h`，固件提交 `4efb965`）。本轮修复：断线或连接失败后每 30 s 定向重试加入保存的 SSID（状态机来自 `wifi_client_pure.h`），断开 30 s 后开启 AP 回退，AP 启动后保持开启，`/api/wifi/status` 增加 STA 字段。宿主机测试 `tests/test_wifi_boot_sta_host.cpp` 覆盖上述场景。
 - 未完成：NAPT、DNS 白名单服务、Wi-Fi 客户端网页接口。C6 协处理器的启动告警需要在串口或 P4 日志中确认。
 - 待实机验证：AP+STA 模式切换、断线回退、热点与 AP 同信道时的客户端掉线。
 适用固件：P4-CAN Universal v3.35.3 之后
@@ -39,7 +39,7 @@
 
 - 当前：`p4NetworkBeginWifi()` 调用 `WiFi.mode(WIFI_AP)`（`p4_network.h`）。
 - 改为：`WIFI_AP_STA`。AP 始终保留（`192.168.4.1`，作为网页入口和备用通道），STA 用于连接外部热点。
-- 启动时若 NVS 中有保存的 STA 凭据，则后台自动连接；失败后按退避间隔重试（如 5 s、15 s、60 s，上限 60 s）。
+- 启动时若 NVS 中有保存的 STA 凭据，则后台自动连接；连接失败或断线后每 30 s 对保存的 SSID 发起一次定向加入尝试；不额外执行全频段主动扫描。
 - STA 不可用时，AP 仍必须正常工作（不能因为 STA 失败而影响网页访问）。
 
 ### 4.2 NAT 转发

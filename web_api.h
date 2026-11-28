@@ -2515,7 +2515,7 @@ static String wifiApStatusJson() {
   jw.string("ip",s.apIp); jw.string("networkState",s.valid?s.phase:"STARTING"); jw.boolean("hostedWifiStarted",s.hostedWifiStarted);
   jw.boolean("staConfigured",s.staConfigured); jw.boolean("staHasCredentials",s.staHasCredentials); jw.boolean("staEnabled",s.staEnabled);
   jw.string("staSsid",wifiApJsonEscape(String(s.staSsid))); jw.string("staState",s.valid?s.staState:"STARTING");
-  jw.boolean("staConnected",s.staConnected); jw.string("staIp",s.staIp); if(s.staRssiValid)jw.i32("staRssi",s.staRssi);
+  jw.boolean("staConnected",s.staConnected); jw.string("staIp",s.staIp); jw.u32("staRetryIntervalMs",WIFI_BOOT_STA_RETRY_INTERVAL_MS); if(s.staRssiValid)jw.i32("staRssi",s.staRssi);
   jw.u32("staFailures",s.staFailures); jw.boolean("apFallback",s.apFallback); jw.boolean("staRadioReserved",s.staRadioReserved);
   jw.string("naptState",s.naptState); jw.u32("naptFailures",s.naptFailures); jw.u32("naptAttempts",s.naptAttempts);
   jw.u32("apStopEvents",s.apStopEvents); jw.u32("apClientDisconnectEvents",s.apClientDisconnectEvents);

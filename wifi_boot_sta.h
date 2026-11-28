@@ -21,6 +21,7 @@
 #endif
 
 static constexpr uint32_t WIFI_BOOT_STA_CONNECT_TIMEOUT_MS = 20000;
+static constexpr uint32_t WIFI_BOOT_STA_RETRY_INTERVAL_MS = WIFI_CLIENT_RETRY_INTERVAL_MS;
 static constexpr uint32_t WIFI_BOOT_STA_SERVICE_PERIOD_MS = 500;
 static constexpr uint32_t WIFI_BOOT_STA_AP_RETRY_MS = 5000;
 static bool wifiBootStaConnected = false;
@@ -150,10 +151,10 @@ static void wifiBootStaBeginJoin(uint32_t now) {
   netEventRecord(now, NET_EV_STA_JOIN_REQ);
 }
 
-// Non-blocking (P0-04): starts one STA join and returns immediately. The result
+// Non-blocking: starts one directed STA join and returns immediately. The result
 // is consumed by wifiBootStaService() on later ticks, so neither the SoftAP nor
-// the WebServer waits for the uplink. No pre-join scan: scanning while the SoftAP
-// is live disturbs the shared channel.
+// the WebServer waits for the uplink. WiFi.begin performs the association scan
+// for the saved SSID; do not run a separate full-band scan while AP shares C6 radio.
 static bool wifiBootStaRequestJoin() {
   if (!wifiBootStaConfigured()) return false;
   const uint32_t now = millis();
@@ -218,8 +219,7 @@ static void wifiBootStaService() {
        wifiClientApFallbackDuePure(false, true, wifiBootStaDownSinceMs, now,
                                    WIFI_CLIENT_AP_FALLBACK_MS));
   // The AP is the management network. Its restart keeps the fixed 5 s retry gate;
-  // the recovery layer only records attempts and outcomes, so a failing AP is not
-  // pushed out to the 60 s backoff cap.
+  // STA association retries use a separate fixed 30 s cadence and never delay AP recovery.
   if (apDue && (uint32_t)(now - wifiBootStaApRetryMs) >= WIFI_BOOT_STA_AP_RETRY_MS) {
     wifiBootStaApRetryMs = now;
     recoveryRecordAttempt(wifiBootStaRecovery, RECOVERY_FAULT_AP, now);
@@ -241,7 +241,10 @@ static void wifiBootStaService() {
 
   wifiBootStaUpdateNapt(linkUp && apUpLater, apUpLater, now);
   if (!configured) return;
-  if (wifiClientSyncLinkPure(wifiBootStaPolicy, linkUp, now)) wifiBootStaDownSinceMs = now;
+  if (wifiClientSyncLinkPure(wifiBootStaPolicy, linkUp, now)) {
+    wifiBootStaDownSinceMs = now;
+    wifiClientSchedulePeriodicRetryPure(wifiBootStaPolicy,now,now,WIFI_BOOT_STA_RETRY_INTERVAL_MS);
+  }
   if (linkUp) {
     recoveryReportOutcome(wifiBootStaRecovery, RECOVERY_FAULT_STA, true, now);
     return;
@@ -249,8 +252,10 @@ static void wifiBootStaService() {
 
   if (wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTING &&
       wifiClientAttemptExpiredPure(wifiBootStaAttemptStartMs, now, WIFI_CLIENT_CONNECT_TIMEOUT_MS)) {
+    const uint32_t attemptStartMs=wifiBootStaAttemptStartMs;
     WiFi.disconnect(false);
     wifiClientOnFailedPure(wifiBootStaPolicy, now);
+    wifiClientSchedulePeriodicRetryPure(wifiBootStaPolicy,now,attemptStartMs,WIFI_BOOT_STA_RETRY_INTERVAL_MS);
     netEventRecord(now, NET_EV_STA_JOIN_TIMEOUT);
     Serial.printf("[P4-CAN WiFi] STA reconnect to %s timed out\n", wifiBootStaSsid);
   }

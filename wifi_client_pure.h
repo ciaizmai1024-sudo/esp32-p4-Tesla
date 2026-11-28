@@ -45,15 +45,14 @@ static inline bool wifiClientPasswordValidPure(const char *pass, size_t len) {
 }
 
 // ---------------------------------------------------------------------------
-// Reconnect backoff
+// Reconnect retry cadence
 // ---------------------------------------------------------------------------
 
-// priorFailures = consecutive failures already recorded before this wait.
-// 0 -> 5 s, 1 -> 15 s, 2 and above -> 60 s (cap).
+// A failed directed association schedules a fixed 30 s retry interval.
+static constexpr uint32_t WIFI_CLIENT_RETRY_INTERVAL_MS = 30000u;
 static inline uint32_t wifiClientBackoffMsPure(uint32_t priorFailures) {
-  if (priorFailures == 0u) return 5000u;
-  if (priorFailures == 1u) return 15000u;
-  return 60000u;
+  (void)priorFailures;
+  return WIFI_CLIENT_RETRY_INTERVAL_MS;
 }
 
 // ---------------------------------------------------------------------------
@@ -145,13 +144,24 @@ static inline bool wifiClientOnFailedPure(WifiClientState &s, uint32_t now) {
   return true;
 }
 
-// An established link dropped. Reconnect after the first backoff step.
+// An established link dropped. Reconnect on the same fixed retry cadence.
 static inline bool wifiClientOnLostPure(WifiClientState &s, uint32_t now) {
   if (s.phase != WIFI_CLIENT_CONNECTED) return false;
   s.failures = 0;
   s.nextAttemptMs = now + wifiClientBackoffMsPure(0u);
   s.phase = WIFI_CLIENT_RETRY_WAIT;
   return true;
+}
+
+// Reschedule a failed/dropped STA attempt on a fixed cadence without scanning
+// while an association attempt is still in flight. If processing overruns the
+// period, wait one complete interval instead of launching back-to-back attempts.
+static inline void wifiClientSchedulePeriodicRetryPure(WifiClientState &s,uint32_t now,
+                                                        uint32_t attemptStartMs,uint32_t intervalMs) {
+  if(s.phase!=WIFI_CLIENT_RETRY_WAIT||!s.hasCredentials||intervalMs==0)return;
+  uint32_t due=attemptStartMs+intervalMs;
+  if(wifiClientTimeReachedPure(now,due))due=now+intervalMs;
+  s.nextAttemptMs=due;
 }
 
 static constexpr uint32_t WIFI_CLIENT_CONNECT_TIMEOUT_MS = 20000u;
