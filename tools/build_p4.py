@@ -33,7 +33,7 @@ def stage_sketch(live_root: Path, chinese: bool) -> Path:
 
     excluded_roots = {
         '.git', 'p4live', 'build', 'build_variants', 'Final-Build',
-        '__pycache__', '.pio'
+        '__pycache__', '.pio', 'can_capture'  # local raw vehicle captures are user data, never build inputs
     }
 
     def ignore(_directory, names):
