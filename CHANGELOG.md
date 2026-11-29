@@ -1,4 +1,11 @@
-# P4-CAN Universal v3.37.0 — Unreleased (periodic phone-hotspot reconnect)
+# P4-CAN Universal v3.38.0 — Unreleased (read-only battery CAN monitor)
+
+- Add a passive battery monitor for verified DBC subset signals: pack voltage/signed current/power, SOC, pack temperatures, BMS brick min/max, observed 0x401 brick-voltage grid, BMS energy counters and power limits.
+- Add a PSRAM-backed bounded battery-frame ring with manual charging/acceleration/regen phase markers and CSV export. The listener does not transmit CAN/UDS. If PSRAM allocation fails, capture is unavailable without blocking the monitor or network startup.
+- Do not synthesize SOH: no validated direct SOH signal is in the supplied captures/selected DBC. The provided logs do not include labeled charge/drive/regen sessions; sign interpretation and those phases remain unverified on hardware.
+- Reference signal layout: MIT `joshwardell/model3dbc` Model3CAN.dbc commit `c56c113c353d09b1a5dd57677461f02fe8b7c6ca`; mappings cross-checked against local `can_capture/` CSVs. See `docs/network/BATTERY_CAN_ANALYSIS.md` and `docs/network/THIRD_PARTY_NOTICES.md`.
+
+# P4-CAN Universal v3.37.0 — periodic phone-hotspot reconnect
 
 - Reuse the existing Wireless SSID/password inputs and NVS credentials. Retry a directed STA join every 30 s while disconnected or after a failed attempt; a running attempt remains bounded by the existing 20 s timeout.
 - Do not launch an independent full-band scan while AP is active. ESP-Hosted C6 remains a shared single radio; AP stays available and BLE remains excluded while STA owns the radio. NAPT is enabled only after STA connection.

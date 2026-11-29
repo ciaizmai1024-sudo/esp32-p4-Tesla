@@ -2620,6 +2620,112 @@ static void httpNetworkDiagCsv() {
   server.sendContent("");
 }
 
+static String batteryMonitorStatusJson() {
+  BatteryMonitorSnapshot s={}; batteryMonitorSnapshotRead((uint32_t)millis(),s);
+  BatteryCaptureMeta cap={}; batteryCaptureMetaRead(cap);
+  String cells="[", ages="[", valid="["; cells.reserve(1500);ages.reserve(700);valid.reserve(300);
+  uint16_t fresh=0,minMv=0xFFFFu,maxMv=0;
+  for(uint8_t i=0;i<BATTERY_BRICK_CAPACITY;i++){
+    if(i){cells+=',';ages+=',';valid+=',';}
+    const bool live=s.cellSeen[i]&&s.cellAgeMs[i]<=5000u;
+    if(live){const uint16_t mv=(uint16_t)((s.cellRawTenThousandthV[i]+5u)/10u);cells+=String(mv);ages+=String(s.cellAgeMs[i]);valid+="true";++fresh;if(mv<minMv)minMv=mv;if(mv>maxMv)maxMv=mv;}
+    else {cells+="null";ages+="null";valid+="false";}
+  }
+  cells+=']';ages+=']';valid+=']';
+  String energy="[",energyAge="[",energyValid="[";
+  for(uint8_t i=0;i<4;i++){
+    if(i){energy+=',';energyAge+=',';energyValid+=',';}
+    if(s.energyCounterSeen[i]&&s.energyCounterAgeMs[i]<=30000u){energy+=String(s.energyCountersMilliKwh[i]);energyAge+=String(s.energyCounterAgeMs[i]);energyValid+="true";}
+    else {energy+="null";energyAge+="null";energyValid+="false";}
+  }
+  energy+=']';energyAge+=']';energyValid+=']';
+  String j;JsonWriterArduino jw(j);
+  jw.u32("uptimeMs",(uint32_t)millis());jw.boolean("captureAvailable",cap.available);jw.boolean("captureActive",cap.active);
+  jw.u32("captureCount",cap.count);jw.u32("captureCapacity",cap.capacity);jw.u32("captureOverwritten",cap.overwritten);
+  jw.u32("captureStartMs",cap.startMs);jw.string("capturePhase",batteryCapturePhaseName(cap.phase));
+  jw.boolean("sohAvailable",false);jw.string("sohNote","No validated SOH signal; voltage spread is not SOH.");
+  jw.boolean("packSeen",s.packSeen&&s.packAgeMs<=5000u);jw.u32("packAgeMs",s.packAgeMs);
+  jw.u32("packVoltageCentiV",s.packVoltageCentiV);jw.i32("smoothCurrentMilliA",s.smoothCurrentMilliA);
+  jw.i32("rawCurrentMilliA",s.rawCurrentMilliA);jw.i32("packPowerW",s.packPowerW);
+  jw.boolean("socSeen",s.socSeen&&s.socAgeMs<=5000u);jw.u32("socAgeMs",s.socAgeMs);
+  jw.u32("socUiTenths",s.socUiTenths);jw.u32("socAvgTenths",s.socAvgTenths);jw.u32("socMinTenths",s.socMinTenths);
+  jw.u32("socMaxTenths",s.socMaxTenths);jw.u32("bolEnergyDeciKwh",s.bolEnergyDeciKwh);jw.u32("bmsTempPct",s.bmsTempPct);
+  jw.boolean("temperatureSeen",s.tempSeen&&s.tempAgeMs<=5000u);jw.u32("tempAgeMs",s.tempAgeMs);
+  jw.i32("packTempMinHalfC",s.packTempMinHalfC);jw.i32("packTempMaxHalfC",s.packTempMaxHalfC);jw.i32("packTempAvgHalfC",s.packTempAvgHalfC);
+  jw.boolean("bmsMinMaxSeen",s.minmaxSeen&&s.minmaxAgeMs<=5000u);jw.u32("bmsMinMaxAgeMs",s.minmaxAgeMs);
+  jw.u32("bmsMinBrickMilliV",s.minBrickMilliV);jw.u32("bmsMaxBrickMilliV",s.maxBrickMilliV);
+  jw.u32("bmsMinBrickIndex",s.minBrickIndex);jw.u32("bmsMaxBrickIndex",s.maxBrickIndex);
+  jw.u32("regenLimitW",s.regenLimitW);jw.u32("dischargeLimitW",s.dischargeLimitW);
+  jw.u32("observedBrickCount",s.observedCellCount);jw.u32("freshBrickCount",fresh);
+  jw.u32("observedMinBrickMilliV",fresh?minMv:0u);jw.u32("observedMaxBrickMilliV",fresh?maxMv:0u);
+  jw.u32("observedSpreadMilliV",fresh?(uint32_t)(maxMv-minMv):0u);
+  jw.raw("brickVoltageMilliV",cells);jw.raw("brickAgeMs",ages);jw.raw("brickValid",valid);
+  jw.raw("energyCountersMilliKwh",energy);jw.raw("energyCounterAgeMs",energyAge);jw.raw("energyCounterValid",energyValid);
+  jw.boolean("speedSeen",s.speedSeen&&s.speedAgeMs<=2000u);jw.i32("speedCentiKph",s.speedCentiKph);
+  jw.u32("speedAgeMs",s.speedAgeMs);jw.boolean("driveContextSeen",s.driveContextSeen&&s.driveContextAgeMs<=2000u);
+  jw.u32("accelPct",s.accelPct);jw.u32("brakeState",s.brakeState);jw.finish();return j;
+}
+static const char *batteryEnergyCounterName(uint8_t mux) {
+  switch(mux){case BATTERY_ENERGY_AC_CHARGE:return "ac-charge";case BATTERY_ENERGY_DC_CHARGE:return "dc-charge";
+    case BATTERY_ENERGY_REGEN:return "regen";case BATTERY_ENERGY_DRIVE_DISCHARGE:return "drive-discharge";default:return "unknown";}
+}
+static void httpBatteryMonitorStatus(){server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",batteryMonitorStatusJson());}
+static void httpBatteryCaptureStart(){
+  BatteryCaptureMeta m={};batteryCaptureMetaRead(m);
+  if(!m.available){server.send(503,"application/json","{\"ok\":false,\"error\":\"battery capture PSRAM buffer unavailable\"}");return;}
+  if(m.active){server.send(409,"application/json","{\"ok\":false,\"error\":\"battery capture already active\"}");return;}
+  if(!batteryCaptureStart((uint32_t)millis())){server.send(503,"application/json","{\"ok\":false,\"error\":\"battery capture unavailable\"}");return;}
+  server.send(200,"application/json",batteryMonitorStatusJson());
+}
+static void httpBatteryCaptureStop(){batteryCaptureStop();server.send(200,"application/json",batteryMonitorStatusJson());}
+static void httpBatteryCaptureClear(){batteryCaptureClear();server.send(200,"application/json",batteryMonitorStatusJson());}
+static void httpBatteryCapturePhase(){
+  uint8_t phase=BATTERY_PHASE_IDLE;
+  const String v=server.hasArg("phase")?server.arg("phase"):String("");
+  if(v=="idle")phase=BATTERY_PHASE_IDLE;else if(v=="charging")phase=BATTERY_PHASE_CHARGING;
+  else if(v=="acceleration")phase=BATTERY_PHASE_ACCEL;else if(v=="regen")phase=BATTERY_PHASE_REGEN;
+  else {server.send(400,"application/json","{\"ok\":false,\"error\":\"phase must be idle, charging, acceleration, or regen\"}");return;}
+  batteryCaptureSetPhase(phase,(uint32_t)millis());server.send(200,"application/json",batteryMonitorStatusJson());
+}
+static String batteryCsvQuote(const char *s){String o="\"";if(s)for(;*s;++s){if(*s=='\"')o+='\"';o+=*s;}o+='\"';return o;}
+static void httpBatteryCaptureCsv(){
+  batteryCaptureStop(); // freeze the ring so an active writer cannot move the export cursor
+  BatteryCaptureMeta m={};batteryCaptureMetaRead(m);
+  if(!m.available){server.send(503,"text/plain","Battery capture PSRAM buffer unavailable");return;}
+  server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Disposition","attachment; filename=\"P4-CAN_BATTERY_CAPTURE.csv\"");
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200,"text/csv; charset=utf-8","uptime_ms,elapsed_ms,event,phase,physical_bus,bus_role,id,dlc,data_hex,pack_voltage_v,smooth_current_a,raw_current_a,pack_power_w,soc_ui_pct,soc_avg_pct,bol_energy_kwh,brick_min_v,brick_min_index,brick_max_v,brick_max_index,brick0_index,brick0_v,brick1_index,brick1_v,brick2_index,brick2_v,energy_counter_type,energy_counter_kwh,speed_kph,accel_pct,brake_state\r\n");
+  for(uint32_t i=0;i<m.count;i++){
+    BatteryCaptureRecord e={};if(!batteryCaptureRead(i,e))continue;
+    String row=String(e.uptimeMs)+","+String((uint32_t)(e.uptimeMs-m.startMs))+","+(e.type==BATTERY_CAPTURE_PHASE?"PHASE":"CAN")+",";
+    row+=batteryCapturePhaseName(e.phase);row+=",";
+    if(e.type==BATTERY_CAPTURE_PHASE){for(uint8_t c=0;c<27;c++)row+=',';server.sendContent(row+"\r\n");continue;}
+    row+=String((unsigned)e.bus+1u)+","+batteryCsvQuote(p4CanRoleName(e.bus))+",";
+    char idBuf[8];snprintf(idBuf,sizeof(idBuf),"0x%03X",e.id);row+=idBuf;row+=","+String(e.dlc)+","+batteryCsvQuote(canFrameHexArduino(e.data,e.dlc).c_str());
+    BatteryDecodedFrame d={};const bool decoded=batteryDecodeFramePure(e.id,e.dlc,e.data,d);
+    auto add=[&](bool ok,const String &value){row+=",";if(ok)row+=value;};
+    add(decoded&&(d.flags&BATTERY_DECODE_PACK),fixedPointString((int32_t)d.packVoltageCentiV,2));
+    add(decoded&&(d.flags&BATTERY_DECODE_PACK),fixedPointString(d.smoothCurrentMilliA,3));
+    add(decoded&&(d.flags&BATTERY_DECODE_PACK),fixedPointString(d.rawCurrentMilliA,3));
+    add(decoded&&(d.flags&BATTERY_DECODE_PACK),String((long)(((int64_t)d.packVoltageCentiV*10*d.smoothCurrentMilliA)/1000000LL)));
+    add(decoded&&(d.flags&BATTERY_DECODE_SOC),fixedPointString(d.socUiTenths,1));
+    add(decoded&&(d.flags&BATTERY_DECODE_SOC),fixedPointString(d.socAvgTenths,1));
+    add(decoded&&(d.flags&BATTERY_DECODE_SOC),fixedPointString(d.bolEnergyDeciKwh,1));
+    add(decoded&&(d.flags&BATTERY_DECODE_MINMAX_VOLTAGE),fixedPointString(d.minBrickMilliV,3));
+    add(decoded&&(d.flags&BATTERY_DECODE_MINMAX_VOLTAGE),String(d.minBrickIndex));
+    add(decoded&&(d.flags&BATTERY_DECODE_MINMAX_VOLTAGE),fixedPointString(d.maxBrickMilliV,3));
+    add(decoded&&(d.flags&BATTERY_DECODE_MINMAX_VOLTAGE),String(d.maxBrickIndex));
+    for(uint8_t n=0;n<3;n++){add(decoded&&(d.flags&BATTERY_DECODE_BRICKS),String(d.brickIndex[n]));add(decoded&&(d.flags&BATTERY_DECODE_BRICKS),fixedPointString(d.brickVoltageTenThousandthV[n],4));}
+    add(decoded&&(d.flags&BATTERY_DECODE_ENERGY_COUNTER),String(batteryEnergyCounterName(d.energyCounterMux)));
+    add(decoded&&(d.flags&BATTERY_DECODE_ENERGY_COUNTER),fixedPointString((int32_t)d.energyCounterMilliKwh,3));
+    add(decoded&&(d.flags&BATTERY_DECODE_SPEED),fixedPointString(d.speedCentiKph,2));
+    add(decoded&&(d.flags&BATTERY_DECODE_DRIVE_CONTEXT),String(d.accelPct));
+    add(decoded&&(d.flags&BATTERY_DECODE_DRIVE_CONTEXT),String(d.brakeState));
+    server.sendContent(row+"\r\n");
+  }
+  server.sendContent("",0);
+}
+
 // GET /api/network/events?since=N : events with seq > N (max 64), oldest first.
 // Event text is built from fixed names and integers only, so it needs no escaping.
 static void httpNetworkEvents() {
@@ -7163,6 +7269,13 @@ static void webTask(void *arg) {
   server.on("/api/system/can-gpio", HTTP_GET, httpCanGpioStatus);
   server.on("/api/system/can-gpio", HTTP_POST, httpCanGpioSet);
   server.on("/api/wifi/status", HTTP_GET, httpWifiStatus);
+  server.on("/api/battery/status", HTTP_GET, httpBatteryMonitorStatus);
+  server.on("/api/battery/capture/start", HTTP_POST, httpBatteryCaptureStart);
+  server.on("/api/battery/capture/stop", HTTP_POST, httpBatteryCaptureStop);
+  server.on("/api/battery/capture/clear", HTTP_POST, httpBatteryCaptureClear);
+  server.on("/api/battery/capture/phase", HTTP_POST, httpBatteryCapturePhase);
+  server.on("/api/battery/capture.csv", HTTP_GET, httpBatteryCaptureCsv);
+
   server.on("/api/network/status", HTTP_GET, httpNetworkStatus);
   server.on("/api/network/events", HTTP_GET, httpNetworkEvents);
   server.on("/api/network/diag/status", HTTP_GET, httpNetworkDiagStatus);

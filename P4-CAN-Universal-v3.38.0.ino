@@ -1,4 +1,4 @@
-// P4-CAN Universal v3.37.0 - Model 3/Y / Model YL firmware
+// P4-CAN Universal v3.38.0 - Model 3/Y / Model YL firmware
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -81,7 +81,7 @@
 #include "text_format_arduino.h"
 #include "json_writer_arduino.h"
 
-#define FW_VERSION "v3.37.0"
+#define FW_VERSION "v3.38.0"
 
 // Defer ESP-IDF's default OTA confirmation until AP + HTTP readiness is observed.
 static bool otaBootVerificationPending = false;
@@ -105,6 +105,7 @@ static void otaBootFailStartup(const char *reason);
 #include "automatic_shift/gear_shift_runtime.h"
 #include "continuous_ap_runtime.h"
 #include "preheat_runtime.h"
+#include "battery_monitor.h"
 #include "lighting/lighting_runtime.h"
 #include "web_api.h"
 #include "can_runtime.h"

@@ -1,4 +1,4 @@
-# P4-CAN Universal Unlock v3.37.0
+# P4-CAN Universal Unlock v3.38.0
 
 [![Build OTA Firmware](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml/badge.svg)](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml)
 
@@ -7,6 +7,11 @@
 **注意：2026.20 更新之前的车辆版本无法正常工作。**
 
 ## 版本更新
+
+**3.38.0（电池与电芯 CAN 只读监测）**
+- 增加电池监测面板：显示总压、带符号电流/功率、SOC、BMS 温度、电池砖电压及 BMS 累计能量计数。
+- 增加有界 PSRAM 电池 CAN 抓包，支持工况标记、清空与 CSV 导出；只监听 CAN，不发送报文。
+- 无已验证 SOH 信号时明确显示不可用；砖电压压差不作为 SOH。抓包未覆盖充电/行驶/回馈工况，相关硬件验证仍待完成。
 
 **3.37.0（手机热点 STA 定时重试）**
 - Wireless 面板已有热点 SSID/密码输入与 NVS 保存；新增未连接时每 30 秒自动尝试加入已保存热点。
