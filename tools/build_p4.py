@@ -1,7 +1,9 @@
 """Build a publishable OTA firmware in the persistent p4live tree.
 
-Default language is Chinese. Example:
+Default target is Chinese REV3.X OTA. Example:
   python3 tools/build_p4.py ota
+Explicit REV1.X target:
+  python3 tools/build_p4.py ota --variant prev3
 
 Layout:
   p4live/src/<sketch-name>/<sketch-name>.ino

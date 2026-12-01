@@ -28,7 +28,12 @@ enum BatteryDecodedFlags : uint32_t {
   BATTERY_DECODE_TEMPERATURE=1u<<2, BATTERY_DECODE_MINMAX_VOLTAGE=1u<<3,
   BATTERY_DECODE_BRICKS=1u<<4, BATTERY_DECODE_ENERGY_COUNTER=1u<<5,
   BATTERY_DECODE_LIMITS=1u<<6, BATTERY_DECODE_SPEED=1u<<7,
-  BATTERY_DECODE_DRIVE_CONTEXT=1u<<8
+  BATTERY_DECODE_DRIVE_CONTEXT=1u<<8, BATTERY_DECODE_ENERGY_STATUS_UNVERIFIED=1u<<9,
+  BATTERY_DECODE_MODULE_ENERGY_COUNTERS=1u<<10
+};
+enum BatteryEnergyModuleCounterKind : uint8_t {
+  BATTERY_MODULE_COUNTER_DISCHARGE=0, BATTERY_MODULE_COUNTER_CHARGE=1,
+  BATTERY_MODULE_COUNTER_AC_CHARGE=2, BATTERY_MODULE_COUNTER_DC_CHARGE=3
 };
 enum BatteryEnergyCounterMux : uint8_t {
   BATTERY_ENERGY_AC_CHARGE=0, BATTERY_ENERGY_DC_CHARGE=1,
@@ -38,6 +43,20 @@ enum BatteryCapturePhase : uint8_t {
   BATTERY_PHASE_IDLE=0, BATTERY_PHASE_CHARGING=1,
   BATTERY_PHASE_ACCEL=2, BATTERY_PHASE_REGEN=3
 };
+struct BatteryBolFieldStatus {
+  bool seen, valid, inconsistent;
+  uint16_t referenceDeciKwh, lastObservedDeciKwh;
+};
+static inline void batteryBolFieldObservePure(BatteryBolFieldStatus &s,uint16_t valueDeciKwh) {
+  if(!s.seen){
+    s.seen=true;s.referenceDeciKwh=valueDeciKwh;
+    s.valid=valueDeciKwh>=100u&&valueDeciKwh<1023u;
+  }else if(valueDeciKwh>s.referenceDeciKwh+5u||s.referenceDeciKwh>valueDeciKwh+5u){
+    s.inconsistent=true;s.valid=false;
+  }
+  if(valueDeciKwh>=1023u){s.valid=false;s.inconsistent=true;}
+  s.lastObservedDeciKwh=valueDeciKwh;
+}
 struct BatteryDecodedFrame {
   uint32_t flags;
   uint32_t packVoltageCentiV;
@@ -50,7 +69,10 @@ struct BatteryDecodedFrame {
   uint8_t brickCount;
   uint8_t brickIndex[3];
   uint16_t brickVoltageTenThousandthV[3];
-  uint8_t energyCounterMux;
+  uint8_t energyCounterMux, energyStatusObservedMux, energyModuleIndex;
+  uint8_t energyModuleLowKind, energyModuleHighKind;
+  int32_t energyModuleLowMilliKwh;
+  uint32_t energyModuleHighMilliKwh;
   uint32_t energyCounterMilliKwh;
   uint32_t regenLimitW, dischargeLimitW;
   int16_t speedCentiKph;
@@ -120,12 +142,29 @@ static inline bool batteryDecodeFramePure(uint16_t id,uint8_t dlc,const uint8_t 
       out.brickIndex[i]=indices[i];out.brickVoltageTenThousandthV[i]=raw;
     }
     out.brickCount=3;out.flags|=BATTERY_DECODE_BRICKS;
+  }else if(id==BATTERY_ID_ENERGY && dlc==8){
+    // The pinned DBC declares non-multiplexed 0x352 capacity fields, but the
+    // supplied car capture cycles data[0]=0,1,2 and those fields decode to
+    // mutually impossible capacities. Preserve only the observed selector;
+    // capacity/SOH values remain unavailable until a matching DBC is verified.
+    out.energyStatusObservedMux=d[0];out.flags|=BATTERY_DECODE_ENERGY_STATUS_UNVERIFIED;
   }else if(id==BATTERY_ID_ENERGY_COUNTERS && dlc==8){
     const uint8_t mux=d[0]&0x0Fu;
-    if(mux>3u)return false;
-    const uint32_t raw=batteryReadBitsLE(d,8,32);
-    if(raw==0xFFFFFFFFu)return false;
-    out.energyCounterMux=mux;out.energyCounterMilliKwh=raw;out.flags|=BATTERY_DECODE_ENERGY_COUNTER;
+    if(mux<=3u){
+      const uint32_t raw=batteryReadBitsLE(d,8,32);
+      if(raw==0xFFFFFFFFu)return false;
+      out.energyCounterMux=mux;out.energyCounterMilliKwh=raw;out.flags|=BATTERY_DECODE_ENERGY_COUNTER;
+    }else if(mux<=11u){
+      uint32_t lowRaw=batteryReadBitsLE(d,8,28);const uint32_t highRaw=batteryReadBitsLE(d,36,28);
+      if(lowRaw==0x0FFFFFFFu||highRaw==0x0FFFFFFFu)return false;
+      const int32_t low=(lowRaw&0x08000000u)?(int32_t)(lowRaw|0xF0000000u):(int32_t)lowRaw;
+      const uint8_t pair=(uint8_t)(mux-4u);
+      out.energyModuleIndex=(uint8_t)(pair/2u);
+      out.energyModuleLowKind=(pair&1u)?BATTERY_MODULE_COUNTER_AC_CHARGE:BATTERY_MODULE_COUNTER_DISCHARGE;
+      out.energyModuleHighKind=(pair&1u)?BATTERY_MODULE_COUNTER_DC_CHARGE:BATTERY_MODULE_COUNTER_CHARGE;
+      out.energyModuleLowMilliKwh=low;out.energyModuleHighMilliKwh=highRaw;
+      out.flags|=BATTERY_DECODE_MODULE_ENERGY_COUNTERS;
+    }else return false;
   }else if(id==BATTERY_ID_POWER_LIMITS && dlc==8){
     out.regenLimitW=batteryReadBitsLE(d,0,16)*10u;
     out.dischargeLimitW=batteryReadBitsLE(d,16,16)*13u;

@@ -1,4 +1,24 @@
-# P4-CAN Universal v3.38.0 — Unreleased (read-only battery CAN monitor)
+# P4-CAN Universal v3.38.3 — Unreleased (charge-capture verification)
+
+- Buffer battery CSV rows into 4 KiB response chunks and lazily format absent decoded fields to avoid thousands of tiny HTTP writes/temporary allocations during full-ring export.
+- Decode verified 0x3F2 mux 4–11 per-module discharge/charge and AC/DC charge counters; expose fresh module AC/DC values and add them to battery CSV export.
+- Validate the 0x292 BOL-like field across observations; mark it N/A if out of pack range or if it changes by more than 0.5 kWh during a capture. Raw CAN remains available in CSV.
+- Dedicated charge capture corroborates negative current as charging for this capture and module AC counters sum to the system AC counter; no DCR, capacity, or SOH claim is made.
+- Hardware validation remains NOT_RUN; see `docs/BATTERY_HEALTH_CENTER_VALIDATION.md`.
+
+## v3.38.2 driving-capture replay
+
+- Added `tools/analyze_battery_capture.py` for read-only ResearchCapture CSV replay, current/counter energy cross-checks, DCR candidate quality gating (including a 2 s baseline), and aggregate output without raw frames.
+- The supplied driving segment supports positive-current net discharge direction for this capture, with approximately 2.1% difference between integrated current energy and interpolated drive/regen counters.
+- Its longest <10 A interval is 919 ms and best DCR candidate covers 102/108 bricks, so strict DCR remains N/A; no capacity/SOH is inferred.
+- Live DCR/capacity runtime, long-term history, and six-tab UI remain outstanding; hardware validation not run.
+
+## v3.38.1 foundation
+
+- Added fresh 108-brick distribution statistics (mean, median, P5/P95, MAD, standard deviation) and an owner-entered NVS reference-capacity setting; neither is represented as SOH.
+- Added host-tested pure DCR quality gates, fixed-point energy integration, and capacity/SOH validity formulas. These are not yet connected to a live-session DCR/capacity estimator or persistent history.
+- Preserved passive-only CAN monitoring and phase-labeled PSRAM capture/CSV export. 0x352 capacity fields remain unavailable because observed multiplexing conflicts with the pinned DBC.
+- Hardware validation not run. See `docs/BATTERY_HEALTH_CENTER_VALIDATION.md` for scope and outstanding requirements.
 
 - Add a passive battery monitor for verified DBC subset signals: pack voltage/signed current/power, SOC, pack temperatures, BMS brick min/max, observed 0x401 brick-voltage grid, BMS energy counters and power limits.
 - Add a PSRAM-backed bounded battery-frame ring with manual charging/acceleration/regen phase markers and CSV export. The listener does not transmit CAN/UDS. If PSRAM allocation fails, capture is unavailable without blocking the monitor or network startup.

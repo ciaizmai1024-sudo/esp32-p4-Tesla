@@ -2,6 +2,7 @@
 param(
     [string]$ArduinoCli = 'arduino-cli',
     [string]$OutputRoot = '',
+    [switch]$IncludeRev1,
     [switch]$IncludeEnglish,
     [switch]$IncludeFullflash,
     [switch]$DryRun
@@ -29,17 +30,17 @@ $revisions = @{ postv3 = 'REV3.X'; prev3 = 'REV1.X' }
 $options = 'FlashSize=32M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=qio'
 $failed = @()
 
-# Default deliverable is Chinese OTA only for both supported board revisions.
-# English and merged fullflash outputs are opt-in.
+# Default deliverable is Chinese REV3.X OTA only.
+# REV1.X, English, and merged fullflash outputs are explicit opt-ins.
 $configurations = @(
-    @{ Variant = 'postv3'; Chinese = $true },
-    @{ Variant = 'prev3'; Chinese = $true }
+    @{ Variant = 'postv3'; Chinese = $true }
 )
+if ($IncludeRev1) {
+    $configurations += @{ Variant = 'prev3'; Chinese = $true }
+}
 if ($IncludeEnglish) {
-    $configurations += @(
-        @{ Variant = 'postv3'; Chinese = $false },
-        @{ Variant = 'prev3'; Chinese = $false }
-    )
+    $configurations += @{ Variant = 'postv3'; Chinese = $false }
+    if ($IncludeRev1) { $configurations += @{ Variant = 'prev3'; Chinese = $false } }
 }
 
 # Keep all compiler work directories and exported binaries isolated.

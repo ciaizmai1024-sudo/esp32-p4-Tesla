@@ -1,4 +1,6 @@
 wifi_boot_credentials.h
 p4live/src/
 p4live/build/
+p4live/out/
 .DS_Store
+can_capture/

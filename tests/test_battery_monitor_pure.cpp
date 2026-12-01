@@ -17,6 +17,11 @@ int main(){
   assert(batteryDecodeFramePure(0x292,8,soc,d));
   assert(d.socMinTenths==724&&d.socUiTenths==728&&d.socMaxTenths==724&&d.socAvgTenths==724);
   assert(d.bolEnergyDeciKwh==513&&d.bmsTempPct==57);
+  BatteryBolFieldStatus bol={};batteryBolFieldObservePure(bol,513);assert(bol.valid&&!bol.inconsistent);
+  batteryBolFieldObservePure(bol,516);assert(bol.valid&&!bol.inconsistent);
+  batteryBolFieldObservePure(bol,520);assert(!bol.valid&&bol.inconsistent);
+  BatteryBolFieldStatus anomalousBol={};batteryBolFieldObservePure(anomalousBol,1);batteryBolFieldObservePure(anomalousBol,257);
+  assert(!anomalousBol.valid&&anomalousBol.inconsistent);
 
   // Community DBC 0x332 mux 1: min/max cell-brick voltages and 1-based indices.
   const uint8_t extrema[6]={0xF5,0x19,0x7C,0x06,0x0A,0x3F};
@@ -41,6 +46,24 @@ int main(){
   const uint8_t regen[8]={0x02,0xDB,0xAF,0x57,0x00,0,0,0};
   assert(batteryDecodeFramePure(0x3F2,8,regen,d));
   assert(d.energyCounterMux==BATTERY_ENERGY_REGEN&&d.energyCounterMilliKwh==0x0057AFDBu);
+  // DBC 0x3F2 mux 5: module 1 AC/DC charge totals (signed/unsigned 28-bit, 0.001 kWh).
+  uint8_t moduleCounter[8]={};uint64_t moduleBits=5u|((uint64_t)2364802u<<8)|((uint64_t)1714136u<<36);
+  for(uint8_t i=0;i<8;i++)moduleCounter[i]=(uint8_t)(moduleBits>>(8u*i));
+  assert(batteryDecodeFramePure(0x3F2,8,moduleCounter,d));
+  assert(d.flags&BATTERY_DECODE_MODULE_ENERGY_COUNTERS);
+  assert(d.energyModuleIndex==0&&d.energyModuleLowKind==BATTERY_MODULE_COUNTER_AC_CHARGE);
+  assert(d.energyModuleHighKind==BATTERY_MODULE_COUNTER_DC_CHARGE);
+  assert(d.energyModuleLowMilliKwh==2364802&&d.energyModuleHighMilliKwh==1714136);
+  moduleBits=11u|((uint64_t)2364134u<<8)|((uint64_t)1713246u<<36);
+  for(uint8_t i=0;i<8;i++)moduleCounter[i]=(uint8_t)(moduleBits>>(8u*i));
+  assert(batteryDecodeFramePure(0x3F2,8,moduleCounter,d));
+  assert(d.energyModuleIndex==3&&d.energyModuleLowMilliKwh==2364134);
+  // The supplied 0x352 capture cycles a selector absent from the pinned DBC;
+  // retain the raw selector but deliberately expose no unverified capacity numbers.
+  const uint8_t energyStatus[8]={0x02,0xDC,0x07,0xD6,0x07,0x48,0x00,0x59};
+  assert(batteryDecodeFramePure(0x352,8,energyStatus,d));
+  assert((d.flags&BATTERY_DECODE_ENERGY_STATUS_UNVERIFIED)&&d.energyStatusObservedMux==2);
+  assert(!(d.flags&BATTERY_DECODE_ENERGY_COUNTER));
   const uint8_t context[8]={0x00,0x40,0x1F,0,0,0,0,0}; assert(batteryCanCaptureIdPure(0x257));
   assert(batteryDecodeFramePure(0x257,8,context,d));
   assert((d.flags&BATTERY_DECODE_SPEED)&&d.speedCentiKph==0);

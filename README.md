@@ -1,4 +1,4 @@
-# P4-CAN Universal Unlock v3.38.0
+# P4-CAN Universal Unlock v3.38.3
 
 [![Build OTA Firmware](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml/badge.svg)](https://github.com/ciaizmai1024-sudo/P4can-universal-unlock/actions/workflows/build-ota.yml)
 
@@ -8,10 +8,11 @@
 
 ## 版本更新
 
-**3.38.0（电池与电芯 CAN 只读监测）**
-- 增加电池监测面板：显示总压、带符号电流/功率、SOC、BMS 温度、电池砖电压及 BMS 累计能量计数。
-- 增加有界 PSRAM 电池 CAN 抓包，支持工况标记、清空与 CSV 导出；只监听 CAN，不发送报文。
-- 无已验证 SOH 信号时明确显示不可用；砖电压压差不作为 SOH。抓包未覆盖充电/行驶/回馈工况，相关硬件验证仍待完成。
+**3.38.3（充电抓包验证与计数器完整性）**
+- 按已交叉验证的 DBC 解码 `0x3F2` mux 4–11 四个模块的放电/充电及 AC/DC 充电累计计数；状态 API 与电池 CSV 增加模块计数输出。
+- 对 `0x292` BOL-like 字段增加范围/稳定性校验；本次抓包中该字段从 0.1 跳到 25.7 kWh，因此显示 N/A，不将其当作 SOH。
+- 专用充电抓包支持本次样本中负电流为充电方向，且模块 AC 计数之和与系统 AC 计数吻合；不外推为所有车型/版本。
+- 电池 CSV 导出改为 4 KiB 缓冲分块发送，并延迟生成空列，避免整环导出时产生大量小 HTTP 写入。DCR、容量会话、SOH、持久历史、六标签 UI及硬件验证尚未完成，详见 `docs/BATTERY_HEALTH_CENTER_VALIDATION.md`。
 
 **3.37.0（手机热点 STA 定时重试）**
 - Wireless 面板已有热点 SSID/密码输入与 NVS 保存；新增未连接时每 30 秒自动尝试加入已保存热点。
@@ -116,11 +117,11 @@
 python3 tools/build_p4.py ota
 ```
 
-OTA 命令默认只生成中文版 OTA（REV3.X）；添加 `--variant prev3` 选择 REV1.X，添加 `--english` 才生成英文 OTA。`Compile-P4-Variants.ps1` 默认只编译并发布中文 REV1.X/REV3.X OTA；`-IncludeEnglish` 和 `-IncludeFullflash` 用于显式增加英文与 FULLFLASH 目标。FULLFLASH 是整片镜像，刷写可能擦除 NVS/配置；必须核对板卡版本并先备份。脚本会将草图放置在 `p4live/src/`，将可复用的 Arduino 编译缓存保存在 `p4live/build/`，并将生成的 OTA 输出到 `p4live/out/`。`p4live/src/` 与 `p4live/build/` 已被 Git 忽略；本地提交保护可防止误提交可见的 `p4live/out/` 产物。仅在必须完整重编译时使用 `--clean`。
+OTA 命令默认只生成中文版 REV3.X OTA；添加 `--variant prev3` 显式生成 REV1.X。`Compile-P4-Variants.ps1` 默认也只编译并发布 REV3.X 中文 OTA；`-IncludeRev1`、`-IncludeEnglish` 和 `-IncludeFullflash` 才会显式增加对应目标。FULLFLASH 是整片镜像，刷写可能擦除 NVS/配置；必须核对板卡版本并先备份。脚本会将草图放置在 `p4live/src/`，将可复用的 Arduino 编译缓存保存在 `p4live/build/`，并将生成的 OTA 输出到 `p4live/out/`。`p4live/src/` 与 `p4live/build/` 已被 Git 忽略；本地提交保护可防止误提交可见的 `p4live/out/` 产物。仅在必须完整重编译时使用 `--clean`。
 
 版本规则：每次固件构建任务开始前递增补丁号；同一任务中的 REV1.X/REV3.X 和中英文目标共用版本。全部目标成功后提交源代码与版本变更；失败时不提交、不重复递增。详见 [`docs/BUILD_POLICY.md`](docs/BUILD_POLICY.md)。
 
-GitHub Actions 会在推送到 `main` 或向 `main` 提交 Pull Request 时，自动生成中文版 `REV3.X` 与 `REV1.X` OTA 文件。可在工作流运行页面的 **Artifacts** 中下载固件及 SHA-256 校验文件，也可通过 **Run workflow** 手动运行。
+GitHub Actions 会在推送到 `main` 或向 `main` 提交 Pull Request 时，默认只生成中文版 `REV3.X` OTA。REV1.X 可通过本地 `--variant prev3` 或 PowerShell `-IncludeRev1` 显式构建。可在工作流运行页面的 **Artifacts** 中下载默认固件及 SHA-256 校验文件。
 
 请使用 Arduino-ESP32 3.3.12，并设置如下参数：
 
