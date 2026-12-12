@@ -24,7 +24,7 @@ enum NetEventType : uint8_t {
   NET_EV_AP_DOWN,         // SoftAP stop event observed
   NET_EV_AP_FAIL,         // SoftAP start failed (arg0 = phase)
   NET_EV_CLIENT_JOIN,     // station joined the AP
-  NET_EV_CLIENT_LEAVE,    // station left the AP
+  NET_EV_CLIENT_LEAVE,    // station left the AP (arg0 = driver disconnect reason)
   NET_EV_STA_JOIN_REQ,    // uplink join started
   NET_EV_STA_UP,          // uplink got an IP address
   NET_EV_STA_DOWN,        // uplink disconnected (arg0 = Wi-Fi reason code)
@@ -33,6 +33,11 @@ enum NetEventType : uint8_t {
   NET_EV_NAPT_OFF,
   NET_EV_NAPT_FAIL,       // arg0 = 1 enable, 0 disable
   NET_EV_HOSTED_FAIL,     // Hosted start stage failed (arg0 = phase)
+  NET_EV_STA_AP_SUBNET_CONFLICT, // STA/AP subnets overlap; arg0=1 conflict, 0 cleared
+  NET_EV_STA_WAIT_IP,
+  NET_EV_STA_IP_TIMEOUT,        // arg0 = STA-only disconnect request accepted
+  NET_EV_STA_IP_LOST,
+  NET_EV_STA_RETRY_SCHEDULED,   // arg0 = delay in ms
   NET_EV_TYPE_COUNT
 };
 
@@ -66,6 +71,11 @@ static inline const char *netEventTypeName(uint8_t type) {
     case NET_EV_NAPT_OFF: return "NAPT_OFF";
     case NET_EV_NAPT_FAIL: return "NAPT_FAIL";
     case NET_EV_HOSTED_FAIL: return "HOSTED_FAIL";
+    case NET_EV_STA_AP_SUBNET_CONFLICT: return "STA_AP_SUBNET_CONFLICT";
+    case NET_EV_STA_WAIT_IP: return "STA_WAIT_IP";
+    case NET_EV_STA_IP_TIMEOUT: return "STA_IP_TIMEOUT";
+    case NET_EV_STA_IP_LOST: return "STA_IP_LOST";
+    case NET_EV_STA_RETRY_SCHEDULED: return "STA_RETRY_SCHEDULED";
     default: return "NONE";
   }
 }

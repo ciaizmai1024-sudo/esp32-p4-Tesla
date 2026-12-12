@@ -14,10 +14,18 @@
 enum { WL_DISCONNECTED = 6, WL_CONNECTED = 3 };
 enum { WIFI_MODE_STA = 1, WIFI_MODE_AP = 2 };
 enum { WIFI_STA = 1, WIFI_AP = 2, WIFI_AP_STA = 3 };
+struct IPAddress {
+  uint8_t b[4];
+  IPAddress(uint8_t a=0,uint8_t c=0,uint8_t d=0,uint8_t e=0):b{a,c,d,e}{}
+  uint8_t operator[](int i)const{return b[i];}
+};
+static IPAddress g_apIp(100,64,66,1),g_apMask(255,255,255,0),g_staIp(10,0,0,2),g_staMask(255,255,255,0);
 
 static uint32_t g_now = 0;
 static bool g_hotspot = false;   // is the phone hotspot on the air
 static bool g_linkUp = false;    // STA associated
+static bool g_hasIp = true;      // fake DHCP can be held independently of association
+static unsigned g_disconnects = 0;
 static bool g_joinPending = false;
 static uint32_t g_joinFrom = 0;
 static int g_mode = 0;
@@ -39,8 +47,21 @@ struct FakeSerial {
 struct FakeWiFi {
   // Fake SoftAP NAT switch; records the last requested state.
   struct { bool enableNAPT(bool on) { g_napt = on; return true; } } AP;
+  struct {
+    bool connected() const {
+      if (g_joinPending && g_hotspot && (uint32_t)(g_now-g_joinFrom) >= 1000u) {
+        g_linkUp = true; g_joinPending = false;
+      }
+      return g_linkUp;
+    }
+    bool hasIP() const { return g_hasIp && g_linkUp; }
+  } STA;
   bool mode(int m) { g_mode = m; return true; }
   int getMode() const { return g_mode; }
+  IPAddress softAPIP()const{return g_apIp;}
+  IPAddress softAPSubnetMask()const{return g_apMask;}
+  IPAddress localIP()const{return g_staIp;}
+  IPAddress subnetMask()const{return g_staMask;}
   void setAutoReconnect(bool v) { g_autoReconnect = v; }
   void begin(const char *ssid, const char *pass) {
     assert(std::strcmp(ssid, WIFI_BOOT_STA_SSID) == 0);
@@ -49,15 +70,7 @@ struct FakeWiFi {
     g_joinPending = true;
     g_joinFrom = g_now;
   }
-  int status() {
-    // A pending join completes one second after it starts, if the hotspot is on.
-    if (g_joinPending && g_hotspot && (uint32_t)(g_now - g_joinFrom) >= 1000u) {
-      g_linkUp = true;
-      g_joinPending = false;
-    }
-    return g_linkUp ? WL_CONNECTED : WL_DISCONNECTED;
-  }
-  bool disconnect(bool) { g_joinPending = false; g_linkUp = false; return true; }
+  bool disconnectAsync(bool) { g_disconnects++;g_joinPending = false;g_linkUp = false;return true; }
   int scanNetworks(bool, bool) { return g_hotspot ? 2 : 1; }  // one other network always visible
   std::string SSID(int i) const {
     if (i == 0 && g_hotspot) return WIFI_BOOT_STA_SSID;
@@ -94,12 +107,20 @@ static void resetAll(bool hotspotOn) {
   g_linkUp = false;
   g_joinPending = false;
   g_mode = WIFI_MODE_STA;
+  g_apIp=IPAddress(100,64,66,1);g_apMask=IPAddress(255,255,255,0);
+  g_staIp=IPAddress(10,0,0,2);g_staMask=IPAddress(255,255,255,0);
+  wifiBootStaSubnetStatus=P4_SUBNET_UNKNOWN;
   g_autoReconnect = true;
   g_begins.clear();
   g_apStarts.clear();
   g_apUp = false;
   g_apFail = false;
   wifiBootStaConnected = false;
+  wifiBootStaWaitingIp = false;
+  wifiBootStaConnectedSinceMs = 0;
+  wifiBootStaIpWaitSinceMs = 0;
+  g_hasIp = true;
+  g_disconnects = 0;
   wifiBootStaPolicy = wifiClientInitPure(true, true);
   wifiBootStaAttemptStartMs = 0;
   wifiBootStaDownSinceMs = 0;
@@ -306,9 +327,8 @@ static void testQueuedCommandsApplyInOrderAfterSettle() {
   resetAll(true);
   g_applied.clear();
   wifiBootStaCommands = NetCommandQueue();
-  wifiBootStaCommandNotBeforeMs = g_now + 150;
-  assert(netCommandSubmit(wifiBootStaCommands, NET_CMD_STA_ENABLE, 1, 0) == NET_CMD_ACCEPTED);
-  assert(netCommandSubmit(wifiBootStaCommands, NET_CMD_STA_DISABLE, 2, 0) == NET_CMD_ACCEPTED);
+  assert(wifiBootStaQueueCommand(NET_CMD_STA_ENABLE, g_now, 150) == NET_CMD_ACCEPTED);
+  assert(wifiBootStaQueueCommand(NET_CMD_STA_DISABLE, g_now, 150) == NET_CMD_ACCEPTED);
   wifiBootStaService();
   assert(g_applied.empty());  // still inside the settle window
   g_now += 150;
@@ -323,12 +343,9 @@ static void testSettleKeepsLatestDeadline() {
   resetAll(true);
   g_applied.clear();
   wifiBootStaCommands = NetCommandQueue();
-  wifiBootStaCommandNotBeforeMs = 0;
-  wifiBootStaCommandSettle(g_now + 450);
-  wifiBootStaCommandSettle(g_now + 150);
+  assert(wifiBootStaQueueCommand(NET_CMD_APPLY_AP_CONFIG, g_now, 450) == NET_CMD_ACCEPTED);
+  assert(wifiBootStaQueueCommand(NET_CMD_APPLY_AP_CONFIG, g_now, 150) == NET_CMD_COALESCED);
   assert(wifiBootStaCommandNotBeforeMs == g_now + 450);
-  assert(netCommandSubmit(wifiBootStaCommands, NET_CMD_APPLY_AP_CONFIG, 1, 0) == NET_CMD_ACCEPTED);
-  assert(netCommandSubmit(wifiBootStaCommands, NET_CMD_APPLY_AP_CONFIG, 2, 0) == NET_CMD_COALESCED);
   g_now += 300;
   wifiBootStaService();
   assert(g_applied.empty());
@@ -352,6 +369,19 @@ static void testUplinkRecoveryAccounting() {
   runUntil(g_now + 3000);      // hotspot back: link up
   assert(wifiBootStaConnected);
   assert(wifiBootStaRecovery.failures[RECOVERY_FAULT_STA] == 0);
+}
+
+// AP/STA overlap is a routing conflict: preserve AP/STA, suppress only NAPT, and do not restart-loop.
+static void testApStaSubnetConflictSuppressesNapt(){
+  resetAll(true);g_staIp=IPAddress(100,64,66,25);g_staMask=IPAddress(255,255,255,0);
+  assert(bootJoin());assert(wifiBootStaEnsureAp());wifiBootStaApFallbackStarted=true;g_apStarts.clear();
+  runUntil(g_now+1000);
+  assert(g_apUp&&wifiBootStaSubnetStatus==P4_SUBNET_OVERLAP&&!g_napt);
+  assert(g_apStarts.empty());
+  runUntil(g_now+10000);
+  assert(g_apUp&&wifiBootStaSubnetStatus==P4_SUBNET_OVERLAP&&!g_napt&&g_apStarts.empty());
+  g_staIp=IPAddress(10,0,0,2);runUntil(g_now+500);
+  assert(wifiBootStaSubnetStatus==P4_SUBNET_DISJOINT&&g_napt&&g_apStarts.empty());
 }
 
 // L2: a stopped DHCP server with the AP up is restarted; the AP itself is not.
@@ -390,8 +420,71 @@ static void testApRestartIsNotBudgeted() {
   assert(wifiBootStaRecovery.failures[RECOVERY_FAULT_AP] == 0);  // a healthy tick cleared the backoff
 }
 
+static void testStableDropRecoversFastOnlyOnce() {
+  resetAll(true);
+  assert(wifiBootStaEnsureAp());
+  assert(bootJoin());
+  runUntil(g_now + WIFI_BOOT_STA_STABLE_MS);
+  setHotspot(false);
+  runUntil(g_now + 500);
+  const uint32_t down = g_now;
+  runUntil(down + WIFI_BOOT_STA_FAST_RETRY_MS - 500);
+  assert(g_begins.size() == 1 && g_apUp && !g_napt);
+  setHotspot(true);
+  runUntil(down + WIFI_BOOT_STA_FAST_RETRY_MS + 1000);
+  assert(g_begins.size() == 2 && wifiBootStaConnected && g_napt);
+  setHotspot(false);
+  runUntil(g_now + 500);
+  const uint32_t flap = g_now;
+  runUntil(flap + WIFI_BOOT_STA_RETRY_INTERVAL_MS - 500);
+  assert(g_begins.size() == 2);
+  runUntil(flap + WIFI_BOOT_STA_RETRY_INTERVAL_MS);
+  assert(g_begins.size() == 3 && g_apStarts.size() == 1);
+}
+
+static void testLeaseLossDoesNotRecycleAssociation() {
+  resetAll(true);
+  assert(wifiBootStaEnsureAp());
+  assert(bootJoin());
+  runUntil(g_now + 1000);
+  assert(g_napt);
+  g_hasIp = false;
+  runUntil(g_now + 500);
+  const uint32_t wait = g_now;
+  assert(!wifiBootStaConnected && g_linkUp && !g_napt);
+  assert(std::strcmp(wifiBootStaStateName(), "WAIT_IP") == 0);
+  runUntil(wait + 12000);
+  assert(g_disconnects == 0 && g_begins.size() == 1);
+  g_hasIp = true;
+  runUntil(g_now + 500);
+  assert(wifiBootStaConnected && g_napt && g_apStarts.size() == 1);
+  assert(g_disconnects == 0 && g_begins.size() == 1);
+}
+
+static void testLeaseWaitStartsAtAssociationAndIsBounded() {
+  resetAll(false);
+  g_hasIp = false;
+  assert(wifiBootStaEnsureAp());
+  assert(wifiBootStaRequestJoin());
+  runUntil(WIFI_BOOT_STA_CONNECT_TIMEOUT_MS - 1000);
+  setHotspot(true);
+  runUntil(g_now + 500);
+  const uint32_t wait = g_now;
+  assert(g_linkUp && wifiBootStaWaitingIp);
+  runUntil(wait + WIFI_BOOT_STA_IP_WAIT_MS - 500);
+  assert(g_disconnects == 0 && g_begins.size() == 1);
+  runUntil(wait + WIFI_BOOT_STA_IP_WAIT_MS);
+  assert(g_disconnects == 1 && g_begins.size() == 1 && g_apUp && !g_napt);
+  runUntil(g_now + WIFI_BOOT_STA_RETRY_INTERVAL_MS);
+  assert(g_begins.size() == 2 && g_apStarts.size() == 1);
+}
+
 int main() {
+  testStableDropRecoversFastOnlyOnce();
+  testLeaseLossDoesNotRecycleAssociation();
+  testLeaseWaitStartsAtAssociationAndIsBounded();
   testApRestartIsNotBudgeted();
+  testApStaSubnetConflictSuppressesNapt();
   testDhcpStopRestartsDhcpNotAp();
   testUplinkRecoveryAccounting();
   testSettleKeepsLatestDeadline();

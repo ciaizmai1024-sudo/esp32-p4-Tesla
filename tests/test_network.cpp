@@ -16,14 +16,16 @@ void hostedGetHostVersion(uint32_t*a,uint32_t*b,uint32_t*c){*a=2;*b=6;*c=1;calls
 void hostedGetSlaveVersion(uint32_t*a,uint32_t*b,uint32_t*c){*a=2;*b=6;*c=0;calls.push_back("c6-version");}
 struct IPAddress {
  uint8_t a,b,c,d;
- IPAddress(uint8_t a,uint8_t b,uint8_t c,uint8_t d):a(a),b(b),c(c),d(d){}
+ IPAddress(uint8_t a=0,uint8_t b=0,uint8_t c=0,uint8_t d=0):a(a),b(b),c(c),d(d){}
+ uint8_t operator[](int i) const {return i==0?a:i==1?b:i==2?c:d;}
 };
 struct FakeWiFi {
  bool mode(int mode){assert(mode==WIFI_AP);calls.push_back("mode");return modeOk;}
- bool softAPConfig(IPAddress ip,IPAddress gateway,IPAddress mask){
-  assert(ip.a==192&&ip.b==168&&ip.c==4&&ip.d==1);
-  assert(gateway.a==192&&gateway.b==168&&gateway.c==4&&gateway.d==1);
+ bool softAPConfig(IPAddress ip,IPAddress gateway,IPAddress mask,IPAddress leaseStart){
+  assert(ip.a==100&&ip.b==64&&ip.c==66&&ip.d==1);
+  assert(gateway.a==100&&gateway.b==64&&gateway.c==66&&gateway.d==1);
   assert(mask.a==255&&mask.b==255&&mask.c==255&&mask.d==0);
+  assert(leaseStart.a==100&&leaseStart.b==64&&leaseStart.c==66&&leaseStart.d==2);
   calls.push_back("address");return addressOk;
  }
  bool softAP(const char *ssid,const char *password){
@@ -65,5 +67,5 @@ int main(){
  assert(p4NetworkStartAp("saved-network","saved-password"));
  assert(!p4NetworkApHealthy(false,true)&&!p4NetworkApHealthy(true,false));
  assert(p4NetworkStartAp("saved-network","saved-password")&&p4NetworkApHealthy(true,true));
- puts("PASS: reference Hosted sequence, GPIO6 input, fixed IP, all failure stages, retries, preserved credentials and BLE admission");
+ puts("PASS: reference Hosted sequence, GPIO6 input, REV3 AP subnet and DHCP lease start, all failure stages, retries, preserved credentials and BLE admission");
 }

@@ -28,4 +28,12 @@ assert "if (!networkManagerStart()) restartP4CanSafely();" not in setup
 assert "verifyRollbackLater(void) { return true; }" in sketch
 assert "esp_ota_mark_app_valid_cancel_rollback()" in sketch
 assert "esp_ota_mark_app_invalid_rollback_and_reboot()" in sketch
-print("PASS: HTTP waits for AP readiness, OTA confirmation waits for HTTP readiness, network failures degrade without reboot")
+ap_config=(ROOT/"ap_network_config_pure.h").read_text()
+p4_network=(ROOT/"p4_network.h").read_text()
+dns=(ROOT/"dns_allowlist.h").read_text()
+assert "P4_AP_IPV4[4] = {100, 64, 66, 1}" in ap_config
+assert "P4_AP_NETMASK_IPV4[4] = {255, 255, 255, 0}" in ap_config
+assert "P4_AP_DHCP_LEASE_START_IPV4[4] = {100, 64, 66, 2}" in ap_config
+assert "WiFi.softAPConfig(p4NetworkApAddress()" in p4_network
+assert "udp.begin(apAddress,53)" in dns
+print("PASS: HTTP waits for AP readiness, OTA confirmation waits for HTTP readiness, AP uses shared 100.64.66.0/24 config, DNS binds AP IP, and network failures degrade without reboot")

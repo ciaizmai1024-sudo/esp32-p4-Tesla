@@ -71,12 +71,13 @@ static uint32_t networkDiagSelectPhase(uint8_t phase) {
 
 // Web task consumes an atomic snapshot; all Wi-Fi/Hosted calls belong to the network manager.
 struct WifiNetworkSnapshot {
-  char phase[24], apSsid[33], apPassword[64], apIp[16], apGateway[16], staState[16], staSsid[33], staIp[16], staGateway[16], staDns0[16], staDns1[16], dhcpState[16], naptState[16];
+  char phase[24], apSsid[33], apPassword[64], apIp[16], apGateway[16], apNetmask[16], apDhcpLeaseStart[16], apDhcpLeaseEnd[16], staState[16], staSsid[33], staIp[16], staGateway[16], staNetmask[16], staDns0[16], staDns1[16], dhcpState[16], naptState[16], staSubnetRelation[16], networkWarning[48];
   uint32_t wifiMode, apClients, staFailures, naptFailures, naptAttempts, apEpoch;
   uint32_t staRecoveryActions, staRecoveryFailures, apStopEvents, apClientDisconnectEvents, staDisconnectEvents;
   uint32_t eventLatestSeq, eventOldestSeq, hostVersion[3], slaveVersion[3];
   bool valid, apUp, apHealthy, apPasswordDefault, hostedWifiStarted, hostedPinsReady, staConfigured, staHasCredentials;
   bool staEnabled, staConnected, staRssiValid, apFallback, staRadioReserved, bleStartupAllowed;
+  bool apConfigMatches, apStaSubnetConflictKnown, apStaSubnetConflict;
   int32_t staRssi;
 };
 static portMUX_TYPE wifiNetworkSnapshotMux = portMUX_INITIALIZER_UNLOCKED;
@@ -2374,7 +2375,7 @@ static bool wifiBootStaRestartDhcp() {
 static bool wifiBootStaHostedReady() { return p4NetworkWifiStarted; }
 static bool wifiBootStaApUp() {
   const bool modeHasAp = (WiFi.getMode() & WIFI_MODE_AP) != 0;
-  const bool hasAddress = WiFi.softAPIP() != IPAddress(0, 0, 0, 0);
+  const bool hasAddress = p4NetworkApAddressMatches(WiFi.softAPIP());
   const bool wasStarted = __atomic_load_n(&p4NetworkApStarted, __ATOMIC_ACQUIRE);
   // p4NetworkApHealthy() also requires the AP_START/AP_STOP event state.
   const bool up = p4NetworkApHealthy(modeHasAp, hasAddress);
@@ -2384,9 +2385,9 @@ static bool wifiBootStaApUp() {
   return up;
 }
 
-// Switches to AP+STA (keeps the STA retrying) and starts the AP with the saved config.
+// Restart the AP without enabling the STA interface on AP-only systems.
 static bool wifiBootStaEnsureAp() {
-  if (!WiFi.mode(WIFI_AP_STA)) return false;
+  if (!WiFi.mode(wifiBootStaConfigured() ? WIFI_AP_STA : WIFI_AP)) return false;
   String ssid, password;
   wifiApLoadConfig(ssid, password);
   return wifiApActivate(ssid, password, true);
@@ -2411,8 +2412,10 @@ static void wifiApBootStart() {
     if (wifiBootStaConfigured()) {
       // AP first (P0-03): the SoftAP and WebServer come up before any uplink
       // join. The join is started without blocking and driven by wifiBootStaService().
-      if (wifiBootStaEnsureAp())
-        Serial.printf("[P4-CAN WiFi] AP %s / http://192.168.4.1 (AP+STA)\n", wifiApActiveSsid.c_str());
+      if (wifiBootStaEnsureAp()) {
+        const String apUrl=String("http://")+WiFi.softAPIP().toString();
+        Serial.printf("[P4-CAN WiFi] AP %s / %s (AP+STA)\n",wifiApActiveSsid.c_str(),apUrl.c_str());
+      }
       else
         Serial.println("[P4-CAN WiFi] AP start deferred to STA service retry");
       // p4NetworkStartAp opens the BLE admission gate only after a real AP
@@ -2426,8 +2429,10 @@ static void wifiApBootStart() {
     wifiApLoadConfig(ssid, password);
     ready = wifiApActivate(ssid, password, true);
   }
-  if (ready)
-    Serial.printf("[P4-CAN WiFi] AP %s / http://192.168.4.1\n", wifiApActiveSsid.c_str());
+  if (ready) {
+    const String apUrl=String("http://")+WiFi.softAPIP().toString();
+    Serial.printf("[P4-CAN WiFi] AP %s / %s\n",wifiApActiveSsid.c_str(),apUrl.c_str());
+  }
   else
     Serial.printf("[P4-CAN WiFi] %s; web task will retry, BLE waits for AP\n", p4NetworkPhaseName());
 }
@@ -2447,32 +2452,52 @@ static void wifiNetworkSnapshotPublish() {
   snprintf(next.apSsid,sizeof(next.apSsid),"%s",apSsid.c_str());
   snprintf(next.apPassword,sizeof(next.apPassword),"%s",apPassword.c_str());
   snprintf(next.apIp,sizeof(next.apIp),"%s",WiFi.softAPIP().toString().c_str());
+  snprintf(next.apNetmask,sizeof(next.apNetmask),"%s",WiFi.softAPSubnetMask().toString().c_str());
+  const IPAddress leaseStart(P4_AP_DHCP_LEASE_START_IPV4[0],P4_AP_DHCP_LEASE_START_IPV4[1],P4_AP_DHCP_LEASE_START_IPV4[2],P4_AP_DHCP_LEASE_START_IPV4[3]);
+  const IPAddress leaseEnd(P4_AP_DHCP_LEASE_END_IPV4[0],P4_AP_DHCP_LEASE_END_IPV4[1],P4_AP_DHCP_LEASE_END_IPV4[2],P4_AP_DHCP_LEASE_END_IPV4[3]);
+  snprintf(next.apDhcpLeaseStart,sizeof(next.apDhcpLeaseStart),"%s",leaseStart.toString().c_str());
+  snprintf(next.apDhcpLeaseEnd,sizeof(next.apDhcpLeaseEnd),"%s",leaseEnd.toString().c_str());
   esp_netif_t *apNetif=wifiBootStaApNetif(); esp_netif_ip_info_t apIpInfo={};
   if(apNetif&&esp_netif_get_ip_info(apNetif,&apIpInfo)==ESP_OK){
-    snprintf(next.apIp,sizeof(next.apIp),"%s",IPAddress(apIpInfo.ip.addr).toString().c_str());
-    snprintf(next.apGateway,sizeof(next.apGateway),"%s",IPAddress(apIpInfo.gw.addr).toString().c_str());
+    const IPAddress apIp(apIpInfo.ip.addr),apGateway(apIpInfo.gw.addr),apMask(apIpInfo.netmask.addr);
+    snprintf(next.apIp,sizeof(next.apIp),"%s",apIp.toString().c_str());
+    snprintf(next.apGateway,sizeof(next.apGateway),"%s",apGateway.toString().c_str());
+    snprintf(next.apNetmask,sizeof(next.apNetmask),"%s",apMask.toString().c_str());
+    next.apConfigMatches=p4NetworkApAddressMatches(apIp)&&p4NetworkApGatewayMatches(apGateway)&&p4NetworkApNetmaskMatches(apMask);
   }
   snprintf(next.staState,sizeof(next.staState),"%s",wifiBootStaStateName());
   snprintf(next.staSsid,sizeof(next.staSsid),"%s",wifiBootStaSsid);
   snprintf(next.staIp,sizeof(next.staIp),"%s",WiFi.localIP().toString().c_str());
   esp_netif_t *staNetif=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"); esp_netif_ip_info_t staIpInfo={};
-  if(staNetif&&esp_netif_get_ip_info(staNetif,&staIpInfo)==ESP_OK)snprintf(next.staGateway,sizeof(next.staGateway),"%s",IPAddress(staIpInfo.gw.addr).toString().c_str());
+  if(staNetif&&esp_netif_get_ip_info(staNetif,&staIpInfo)==ESP_OK){
+    snprintf(next.staGateway,sizeof(next.staGateway),"%s",IPAddress(staIpInfo.gw.addr).toString().c_str());
+    snprintf(next.staNetmask,sizeof(next.staNetmask),"%s",IPAddress(staIpInfo.netmask.addr).toString().c_str());
+  }
   esp_netif_dns_info_t dnsInfo={};
   if(staNetif&&esp_netif_get_dns_info(staNetif,ESP_NETIF_DNS_MAIN,&dnsInfo)==ESP_OK)snprintf(next.staDns0,sizeof(next.staDns0),"%s",IPAddress(dnsInfo.ip.u_addr.ip4.addr).toString().c_str());
   memset(&dnsInfo,0,sizeof(dnsInfo));
   if(staNetif&&esp_netif_get_dns_info(staNetif,ESP_NETIF_DNS_BACKUP,&dnsInfo)==ESP_OK)snprintf(next.staDns1,sizeof(next.staDns1),"%s",IPAddress(dnsInfo.ip.u_addr.ip4.addr).toString().c_str());
   esp_netif_dhcp_status_t dhcpStatus=ESP_NETIF_DHCP_INIT;
   if(apNetif&&esp_netif_dhcps_get_status(apNetif,&dhcpStatus)==ESP_OK)snprintf(next.dhcpState,sizeof(next.dhcpState),"%s",dhcpStatus==ESP_NETIF_DHCP_STARTED?"started":dhcpStatus==ESP_NETIF_DHCP_STOPPED?"stopped":"init");
-  const bool connected=WiFi.status()==WL_CONNECTED;
+  const bool connected=wifiBootStaIpv4Ready();
   next.valid=true; next.wifiMode=(uint32_t)WiFi.getMode(); next.apUp=wifiBootStaApUp();
   next.apHealthy=next.apUp; next.apClients=(uint32_t)WiFi.softAPgetStationNum();
   next.apPasswordDefault=apPassword=="12345678"; next.hostedWifiStarted=p4NetworkWifiStarted;
   next.hostedPinsReady=p4NetworkPinsReady; next.staConfigured=wifiBootStaConfigured();
   next.staHasCredentials=wifiBootStaHasCredentials(); next.staEnabled=wifiBootStaEnabled;
   next.staConnected=connected; next.staRssiValid=connected; if(connected)next.staRssi=(int32_t)WiFi.RSSI();
+  next.apStaSubnetConflictKnown=(wifiBootStaSubnetStatus==P4_SUBNET_DISJOINT||wifiBootStaSubnetStatus==P4_SUBNET_OVERLAP);
+  next.apStaSubnetConflict=wifiBootStaSubnetStatus==P4_SUBNET_OVERLAP;
+  snprintf(next.staSubnetRelation,sizeof(next.staSubnetRelation),"%s",p4SubnetRelationName(wifiBootStaSubnetStatus));
+  const char *networkWarning="none";
+  if(next.apUp&&!next.apConfigMatches)networkWarning="AP_CONFIG_MISMATCH";
+  else if(next.apStaSubnetConflict)networkWarning="AP_STA_SUBNET_OVERLAP_NAPT_DISABLED";
+  else if(connected&&wifiBootStaSubnetStatus!=P4_SUBNET_DISJOINT)networkWarning="STA_SUBNET_UNAVAILABLE_NAPT_DISABLED";
+  snprintf(next.networkWarning,sizeof(next.networkWarning),"%s",networkWarning);
   next.staFailures=(uint32_t)wifiBootStaPolicy.failures; next.apFallback=wifiBootStaApFallbackStarted;
   next.staRadioReserved=p4NetworkStaOwnsRadio();
-  snprintf(next.naptState,sizeof(next.naptState),"%s",naptPureStateText(naptPureState(wifiBootStaNapt,wifiBootStaConnected)));
+  const bool wantNapt = wifiBootStaConnected && next.apUp && wifiBootStaSubnetStatus == P4_SUBNET_DISJOINT;
+  snprintf(next.naptState,sizeof(next.naptState),"%s",naptPureStateText(naptPureState(wifiBootStaNapt,wantNapt)));
   next.naptFailures=wifiBootStaNapt.failures; next.naptAttempts=wifiBootStaNapt.attempts; next.apEpoch=wifiBootStaNapt.apEpoch;
   next.staRecoveryActions=wifiBootStaRecovery.totalActions; next.staRecoveryFailures=wifiBootStaRecovery.failures[RECOVERY_FAULT_STA];
   next.apStopEvents=__atomic_load_n(&p4NetworkApStopEvents,__ATOMIC_RELAXED);
@@ -2512,7 +2537,11 @@ static String wifiApStatusJson() {
   const WifiNetworkSnapshot s = wifiNetworkSnapshotRead();
   String j; j.reserve(320); JsonWriterArduino jw(j);
   jw.boolean("ok",true); jw.string("ssid",wifiApJsonEscape(String(s.apSsid))); jw.boolean("passwordIsDefault",s.apPasswordDefault);
-  jw.string("ip",s.apIp); jw.string("networkState",s.valid?s.phase:"STARTING"); jw.boolean("hostedWifiStarted",s.hostedWifiStarted);
+  jw.string("ip",s.apIp);jw.string("gateway",s.apGateway);jw.string("netmask",s.apNetmask);
+  jw.string("dhcpLeaseStart",s.apDhcpLeaseStart);jw.string("dhcpLeaseEnd",s.apDhcpLeaseEnd);
+  jw.boolean("apStaSubnetConflictKnown",s.apStaSubnetConflictKnown);jw.boolean("apStaSubnetConflict",s.apStaSubnetConflict);
+  jw.string("staSubnetRelation",s.staSubnetRelation);jw.string("networkWarning",s.networkWarning);
+  jw.string("networkState",s.valid?s.phase:"STARTING"); jw.boolean("hostedWifiStarted",s.hostedWifiStarted);
   jw.boolean("staConfigured",s.staConfigured); jw.boolean("staHasCredentials",s.staHasCredentials); jw.boolean("staEnabled",s.staEnabled);
   jw.string("staSsid",wifiApJsonEscape(String(s.staSsid))); jw.string("staState",s.valid?s.staState:"STARTING");
   jw.boolean("staConnected",s.staConnected); jw.string("staIp",s.staIp); jw.u32("staRetryIntervalMs",WIFI_BOOT_STA_RETRY_INTERVAL_MS); if(s.staRssiValid)jw.i32("staRssi",s.staRssi);
@@ -2526,7 +2555,11 @@ static String wifiApStatusJson() {
 // no Serial output, and no credentials. Unknown values are reported as such.
 static String networkStatusJson() {
   const WifiNetworkSnapshot s=wifiNetworkSnapshotRead(); String j; JsonWriterArduino jw(j);
-  jw.u32("uptimeMs",(uint32_t)millis()); jw.string("hostedPhase",s.valid?s.phase:"STARTING");
+  jw.u32("uptimeMs",(uint32_t)millis());jw.string("hostedPhase",s.valid?s.phase:"STARTING");
+  jw.string("apIp",s.apIp);jw.string("apGateway",s.apGateway);jw.string("apNetmask",s.apNetmask);
+  jw.string("staIp",s.staIp);jw.string("staGateway",s.staGateway);jw.string("staNetmask",s.staNetmask);
+  jw.boolean("apConfigMatches",s.apConfigMatches);jw.boolean("apStaSubnetConflictKnown",s.apStaSubnetConflictKnown);
+  jw.boolean("apStaSubnetConflict",s.apStaSubnetConflict);jw.string("staSubnetRelation",s.staSubnetRelation);jw.string("networkWarning",s.networkWarning);
   jw.boolean("networkServicesReady",networkServicesReady());
   jw.boolean("apGate",s.apUp); jw.boolean("apHealthy",s.apHealthy); jw.string("staState",s.valid?s.staState:"STARTING");
   jw.boolean("staConnected",s.staConnected); jw.string("naptState",s.naptState); jw.u32("naptFailures",s.naptFailures);
@@ -2540,8 +2573,12 @@ static String networkDiagStatusJson() {
   uint32_t total=0,overwritten=0,oldest=0,latest=0; uint8_t phase=0;
   networkDiagMeta(total,overwritten,oldest,latest,phase);
   String j; JsonWriterArduino jw(j);
-  jw.u32("uptimeMs",(uint32_t)millis()); jw.string("apIp",s.apIp); jw.string("apDhcpGateway",s.apGateway);
-  jw.string("apDnsService",String(s.apIp)+":53"); jw.string("apDhcpDns","manual/unknown (not changed by firmware)");
+  jw.u32("uptimeMs",(uint32_t)millis());jw.string("apIp",s.apIp);jw.string("apDhcpGateway",s.apGateway);
+  jw.string("apNetmask",s.apNetmask);jw.string("apDhcpLeaseStart",s.apDhcpLeaseStart);jw.string("apDhcpLeaseEnd",s.apDhcpLeaseEnd);
+  jw.string("apDnsService",String(s.apIp)+":53");jw.string("apDhcpDns","manual/unknown (not changed by firmware)");
+  jw.string("staNetmask",s.staNetmask);jw.boolean("apConfigMatches",s.apConfigMatches);
+  jw.boolean("apStaSubnetConflictKnown",s.apStaSubnetConflictKnown);jw.boolean("apStaSubnetConflict",s.apStaSubnetConflict);
+  jw.string("staSubnetRelation",s.staSubnetRelation);jw.string("networkWarning",s.networkWarning);
   jw.string("staIp",s.staIp); jw.string("staGateway",s.staGateway); jw.string("staDnsPrimary",s.staDns0); jw.string("staDnsSecondary",s.staDns1);
   jw.string("dhcpServer",s.dhcpState); jw.string("phase",networkDiagPhaseText(phase));
   jw.boolean("logAvailable",networkDiagLog!=nullptr); jw.u32("logCapacity",NETWORK_DIAG_CAPACITY);
@@ -2856,14 +2893,11 @@ static void httpWifiApply() {
   if (changed) {
     // Queue a SoftAP recycle. The owner reloads the saved config when it applies,
     // so no credentials are queued and repeated requests coalesce.
-    const NetCommandResult queued = netCommandSubmit(wifiBootStaCommands,
-        NET_CMD_APPLY_AP_CONFIG, ++wifiBootStaCommandSeq, 0);
+    const NetCommandResult queued = wifiBootStaQueueCommand(NET_CMD_APPLY_AP_CONFIG, millis(), 450);
     if (queued == NET_CMD_REJECTED_FULL) {
       server.send(503, "application/json", "{\"ok\":false,\"error\":\"network command queue full, retry\"}");
       return;
     }
-    // Only the SoftAP is recycled. Allow the response to leave first.
-    wifiBootStaCommandSettle(millis() + 450);
   }
   server.sendHeader("Connection", "close");
   server.send(200, "application/json", resp);
@@ -2935,13 +2969,12 @@ static void httpWifiStaApply() {
 
   if (enabled) p4NetworkReserveStaRadio(true);  // Reserve before STA enable; release only after the owner disables STA.
   // The Wi-Fi change is queued; the network owner applies it on a later service tick.
-  const NetCommandResult queued = netCommandSubmit(wifiBootStaCommands,
-      enabled ? NET_CMD_STA_ENABLE : NET_CMD_STA_DISABLE, ++wifiBootStaCommandSeq, 0);
+  const NetCommandResult queued = wifiBootStaQueueCommand(
+      enabled ? NET_CMD_STA_ENABLE : NET_CMD_STA_DISABLE, millis(), 150);
   if (queued == NET_CMD_REJECTED_FULL) {
     server.send(503, "application/json", "{\"ok\":false,\"error\":\"network command queue full, retry\"}");
     return;
   }
-  wifiBootStaCommandSettle(millis() + 150);
   server.sendHeader("Connection", "close");
   server.send(200, "application/json", wifiApStatusJson());
 }
@@ -4893,6 +4926,8 @@ static void httpRebootP4Can() {
   delay(250);
   restartP4CanSafely();
 }
+
+#include "cockpit_api.h"
 
 static void httpRoot() {
   server.sendHeader("Content-Encoding", "gzip");
@@ -7321,6 +7356,7 @@ static void webTask(void *arg) {
   }
   bootCaptureMarkOnce(&bootCapWifiReadyMs);
   server.on("/", HTTP_GET, httpRoot);
+  cockpitRegisterRoutes();
   server.on("/apple-touch-icon.png", HTTP_GET, httpAppleTouchIcon);
   server.on("/fonts/geist-lab.woff2", HTTP_GET, httpLabGeistFont);
   server.on("/fonts/geist-mono-lab.woff2", HTTP_GET, httpLabGeistMonoFont);

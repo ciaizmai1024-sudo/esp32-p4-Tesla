@@ -472,7 +472,7 @@ Cible : Waveshare ESP32-P4-WIFI6, silicium 3.2, ESP32-C6 avec ESP-Hosted déjà 
 
 Référence examinée : `C:/Users/xmick/Desktop/P4_CAN_Hosted/P4_CAN_Hosted/P4_CAN_Hosted.ino`, SHA-256 `73ac4b10d70c1b9257fb95aa91b48ee469a4e3b213cdff8c6716f90353cf50f4`.
 
-Le portage précédent pouvait initialiser le Bluetooth en parallèle du Wi-Fi et désactivait le point d'accès/transport avant de le relancer. La séquence reprend maintenant celle du sketch fourni : GPIO6 en entrée, broches Hosted, `WiFi.mode(WIFI_AP)` contrôlé, configuration 192.168.4.1, puis point d'accès. Le Bluetooth attend ce premier démarrage réussi. Les messages de diagnostic sont émis au démarrage avant la tâche USB.
+Note historique pré-migration v3.38.4 : le portage précédent pouvait initialiser le Bluetooth en parallèle du Wi-Fi et désactivait le point d'accès/transport avant de le relancer. À cette époque, la séquence reprenait celle du sketch fourni : GPIO6 en entrée, broches Hosted, `WiFi.mode(WIFI_AP)` contrôlé, configuration 192.168.4.1, puis point d'accès. Le Bluetooth attendait ce premier démarrage réussi. Depuis v3.38.4, l'adresse AP par défaut est `100.64.66.1`; les messages de diagnostic sont toujours émis au démarrage avant la tâche USB.
 
 La revue TWAI a confirmé les API `_v2`, trois handles distincts, les broches demandées, le débit 500 kbit/s et le filtre ouvert. Le démarrage se fait maintenant dans l'ordre physique 0/1/2. Les trois routes partagent une réception native non bloquante et les compteurs RX sont incrémentés avant les traitements véhicule. Le taux d'échantillonnage des états passe à 100 ms. Les files de l'application restent conservées, comme expliqué dans le README.
 

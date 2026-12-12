@@ -18,8 +18,9 @@
 
 - [ ] 核对板卡标识和目标 OTA 文件：REV1.X 使用 `...OTA.REV1.X.bin`，REV3.X 使用 `...OTA.REV3.X.bin`；核对对应 `.sha256`。
 - [ ] 若获得明确授权，仅在车辆 CAN 物理断开的台架板卡上刷写/OTA。启动后确认 Dashboard 可访问；记录启动版本及内存状态。
-- [ ] AP-only（STA 关闭）时，核对诊断面板的 AP IP、AP DHCP 网关、DNS service (`AP IP:53`) 和 DHCP 状态。客户端 DNS 需按界面说明手动指向 AP DNS service；AP DHCP DNS 是 manual/unknown，不预期固件自动下发。
-- [ ] STA 接入隔离台架路由器后，核对 STA IP、STA 网关和 `esp_netif` 上游 DNS；确认 AP 地址和 AP DNS service 不因 STA 接入而改变。
+- [ ] v3.38.4 AP 地址迁移（待台架验证）：核对默认 AP IP/网关为 `100.64.66.1`、掩码 `255.255.255.0`、DHCP 租约 `100.64.66.2` 起（core默认结束`.12`）、DNS service `100.64.66.1:53` 和 DHCP 状态。旧客户端断开并重新连接/续租。客户端 DNS 需按界面说明手动指向 AP DNS service；DHCP DNS 仍为 manual/unknown，不预期自动下发。
+- [ ] AP-only（STA 关闭）时，确认手机可访问 `http://100.64.66.1`，Dashboard、API、OTA 页面和 CSV 导出均可用。
+- [ ] STA 接入隔离台架路由器后，核对 STA IP/掩码/网关/`esp_netif` 上游 DNS；确认 AP 地址和 AP DNS service 不变。验证不重叠时 NAPT 恢复。若特意配置重叠网段，确认诊断报告冲突、NAPT关闭但 AP 不重启。
 - [ ] 断开 STA 上游，确认 AP/Dashboard 仍可访问，状态字段随网络任务快照更新；恢复台架上游后观察恢复，不重复快速开关或压力测试。
 
 ### B. DNS 日志与策略

@@ -850,7 +850,7 @@ html[data-theme="dark"] #t2PreviewControls :is(.previewApChoices,.previewModelCh
 
     if(routePath==='/api/profile/status')return send(profile);
     if(routePath==='/api/features/status')return send(features);
-    if(routePath==='/api/wifi/status')return send({ok:true,ssid:'T2CAN-DEMO',ip:'192.168.4.1',passwordIsDefault:false});
+    if(routePath==='/api/wifi/status')return send({ok:true,ssid:'T2CAN-DEMO',ip:'100.64.66.1',passwordIsDefault:false});
     if(routePath==='/api/country/stats')return send(country);
     if(routePath==='/api/country/update'){country.countryMode=Number(u.searchParams.get('mode'));return send(country);}
     if(routePath==='/api/nag/config')return send(nag);
@@ -1594,7 +1594,7 @@ function forceHomeTop(){showPage('home');window.scrollTo({top:0,behavior:'auto'}
 async function reconnectProbe(){const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),1100);try{const r=await dashboardFetch('/api/profile/status?probe='+Date.now(),{cache:'no-store',signal:ctl.signal});return r.ok}catch(e){return false}finally{clearTimeout(timer)}}
 async function waitForP4CanReconnect(opts={}){const seq=++reconnectWatchSeq,start=Date.now(),minWait=Number(opts.minWaitMs)||2200;showReconnectScreen(opts.title||'正在重新连接 P4-CAN',opts.sub||'If Wi-Fi Auto-Join is disabled, reconnect to the P4-CAN access point manually.\nThis page will resume automatically.',opts.phase||'rebooting');for(;;){if(seq!==reconnectWatchSeq)return;await new Promise(r=>setTimeout(r,900));const up=await reconnectProbe();if(!up){setConn(false);continue}if(Date.now()-start<minWait)continue;if('scrollRestoration' in history)history.scrollRestoration='manual';location.replace('/?resume='+Date.now()+(opts.otaSuccess?'&ota=1':''));return}}
 window.waitForP4CanReconnect=waitForP4CanReconnect;
-async function fetchWifi(force=false){try{const w=await jget('/api/wifi/status');$('wirelessWifiState').textContent='ON · '+w.ssid;$('wifiStatusSub').textContent=(w.ip||'192.168.4.1')+' · 仪表盘 AP';$('wirelessDesc').textContent='蓝牙、S3XY 自动连接 · Wi-Fi '+w.ssid;if($('wifiPasswordHint'))$('wifiPasswordHint').textContent=(w.passwordIsDefault?'DEFAULT PASSWORD · CHANGE RECOMMENDED. ':'')+'Wi-Fi 设置保存在 NVS 中，重置功能设置时会保留。应用更改只会重启接入点，不会重启 CAN、BLE 或 MCU。';if(force||!wifiDirty){$('wifiSsid').value=w.ssid||'';$('wifiPassword').value='';wifiDirty=false;$('wifiApply').textContent='应用 Wi-Fi 设置'}}catch(e){}}
+async function fetchWifi(force=false){try{const w=await jget('/api/wifi/status');$('wirelessWifiState').textContent='ON · '+w.ssid;$('wifiStatusSub').textContent=(w.ip||'100.64.66.1')+' · 仪表盘 AP';$('wirelessDesc').textContent='蓝牙、S3XY 自动连接 · Wi-Fi '+w.ssid;if($('wifiPasswordHint'))$('wifiPasswordHint').textContent=(w.passwordIsDefault?'DEFAULT PASSWORD · CHANGE RECOMMENDED. ':'')+'Wi-Fi 设置保存在 NVS 中，重置功能设置时会保留。应用更改只会重启接入点，不会重启 CAN、BLE 或 MCU。';if(force||!wifiDirty){$('wifiSsid').value=w.ssid||'';$('wifiPassword').value='';wifiDirty=false;$('wifiApply').textContent='应用 Wi-Fi 设置'}}catch(e){}}
 function utf8Bytes(v){return new TextEncoder().encode(v).length}
 $('wifiSsid').oninput=$('wifiPassword').oninput=()=>{wifiDirty=true;$('wifiApply').textContent='应用 Wi-Fi 设置 · 尚未保存'};
 $('wifiPasswordToggle').onclick=()=>{const p=$('wifiPassword'),show=p.type==='password';p.type=show?'text':'password';$('wifiPasswordToggle').textContent=show?'Hide':'Show'};

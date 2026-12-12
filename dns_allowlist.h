@@ -39,6 +39,8 @@ static bool gDnsAllowTaskStarted = false;
 static TaskHandle_t gDnsAllowTaskHandle = nullptr;
 // Bumped on every saved policy change; the responder flushes its reply cache on change.
 static uint32_t gDnsPolicyGen = 0;
+static uint32_t gDnsApGeneration = 0;
+static uint32_t gDnsOversizedQueries = 0;
 
 static void dnsAllowLockInit() {
   if (!gDnsAllowMutex) gDnsAllowMutex = xSemaphoreCreateMutex();
@@ -145,14 +147,16 @@ static bool dnsAllowForwardAsync(IPAddress upstream, const uint8_t *q, size_t ql
   if (slot < 0) return false;
   uint8_t fwd[512];
   memcpy(fwd, q, qlen);
-  fwd[0] = (uint8_t)(txid >> 8);
-  fwd[1] = (uint8_t)(txid & 0xFF);
+  // Allocation may advance the candidate ID to avoid a collision.
+  dnsTxWriteWireId(gDnsTx.e[slot], fwd);
   const bool sent = gDnsUp.beginPacket(upstream, 53) && gDnsUp.write(fwd, qlen) == qlen && gDnsUp.endPacket();
   if (!sent) {
     // Reopen the upstream socket on the next query; a stale socket must not stick.
     dnsTxRelease(gDnsTx, slot);
-    gDnsUp.stop();
-    gDnsUpOpen = false;
+    if (!dnsTxInFlight(gDnsTx)) {
+      gDnsUp.stop();
+      gDnsUpOpen = false;
+    }
     return false;
   }
   return true;
@@ -252,7 +256,7 @@ static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
       olen = hitLen;
     } else {
       const IPAddress upstream = WiFi.dnsIP(0);
-      const bool hasUpstream=WiFi.status()==WL_CONNECTED && upstream!=IPAddress(0,0,0,0);
+      const bool hasUpstream=wifiBootStaIpv4Ready() && upstream!=IPAddress(0,0,0,0);
       if (hasUpstream && dnsAllowForwardAsync(upstream, q, qlen, name, qtype, client, clientPort, diagSeq)) {
         return;  // answered by dnsAllowPumpUpstream() or dnsAllowExpirePending()
       }
@@ -270,25 +274,45 @@ static void dnsAllowHandle(WiFiUDP &udp, IPAddress client, uint16_t clientPort,
 static void dnsAllowTask(void *) {
   WiFiUDP udp;
   bool bound = false;
-  uint32_t seenPolicyGen = 0;
+  uint8_t burst = 0;
+  uint32_t seenPolicyGen = 0, seenApGen = 0, seenStaDrops = 0, seenIpLoss = 0;
   IPAddress cacheUpstream;
   for (;;) {
-    if (!bound) {
-      if (WiFi.getMode() & WIFI_MODE_AP) bound = udp.begin(53);
-      if (!bound) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
-    }
-    // Cached replies are only valid for the policy and upstream resolver they came from.
+    if (++burst >= 8) { burst = 0; vTaskDelay(1); }
+    const uint32_t apGen = __atomic_load_n(&gDnsApGeneration, __ATOMIC_ACQUIRE);
+    const uint32_t staDrops = __atomic_load_n(&p4NetworkStaDisconnectEvents, __ATOMIC_RELAXED);
+    const uint32_t ipLoss = __atomic_load_n(&p4NetworkStaIpLossEvents, __ATOMIC_RELAXED);
     const uint32_t policyGen = __atomic_load_n(&gDnsPolicyGen, __ATOMIC_ACQUIRE);
     const IPAddress upstreamNow = WiFi.dnsIP(0);
-    if (policyGen != seenPolicyGen || upstreamNow != cacheUpstream) {
+    if (apGen != seenApGen || staDrops != seenStaDrops || ipLoss != seenIpLoss ||
+        policyGen != seenPolicyGen || upstreamNow != cacheUpstream) {
+      if (apGen != seenApGen && bound) { udp.stop(); bound = false; }
+      gDnsUp.stop();
+      gDnsUpOpen = false;
+      gDnsFaultSeen = false;
+      for (auto &entry : gDnsTx.e) {
+        if (!entry.used) continue;
+        networkDiagUpdateRecord(entry.diagSeq, NETWORK_DIAG_CONTEXT_CHANGED, 0,
+                                millis() - entry.startedMs, 0, nullptr);
+        entry.used = false;
+      }
       dnsCacheFlush(gDnsCache);
+      seenApGen = apGen;
+      seenStaDrops = staDrops;
+      seenIpLoss = ipLoss;
       seenPolicyGen = policyGen;
       cacheUpstream = upstreamNow;
+    }
+    if (!bound) {
+      const IPAddress apAddress=WiFi.softAPIP();
+      if ((WiFi.getMode() & WIFI_MODE_AP) && apAddress != IPAddress(0,0,0,0)) bound = udp.begin(apAddress,53);
+      if (!bound) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
     }
     // Upstream replies and deadlines first, so answers are not held behind new queries.
     dnsAllowPumpUpstream(udp);
     dnsAllowExpirePending(udp);
-    if (gDnsFaultSeen) {
+    // Do not close the shared socket while other queries await replies.
+    if (gDnsFaultSeen && !dnsTxInFlight(gDnsTx)) {
       gDnsFaultSeen = false;
       const uint32_t now = millis();
       if (recoveryDecide(gDnsRecovery, RECOVERY_FAULT_DNS, now, true) == RECOVERY_ACT_DNS_SOCKET) {
@@ -299,6 +323,10 @@ static void dnsAllowTask(void *) {
       }
     }
     const int n = udp.parsePacket();
+    if (n > 512) {
+      udp.clear(); // Arduino keeps unread datagrams in rx_buffer.
+      __atomic_add_fetch(&gDnsOversizedQueries, 1u, __ATOMIC_RELAXED);
+    }
     if (n <= 0 || n > 512) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
     uint8_t q[512];
     const int got = udp.read(q, n);
@@ -326,6 +354,7 @@ static void dnsAllowStart() {
 // server on every AP start broke client address assignment on hardware. Clients that
 // should use the filter set their DNS to the AP address manually.
 static void dnsAllowOnApStarted() {
+  __atomic_add_fetch(&gDnsApGeneration, 1u, __ATOMIC_RELEASE);
   dnsAllowStart();
   Serial.printf("[P4-CAN DNS] responder on %s:53 (DHCP unchanged)\n", WiFi.softAPIP().toString().c_str());
 }
@@ -435,6 +464,7 @@ static String dnsAllowDiagJson() {
   j += ",\"staIp\":\""; j += WiFi.localIP().toString(); j += "\"";
   j += ",\"responderStarted\":"; j += gDnsAllowTaskStarted ? "true" : "false";
   j += ",\"upstreamInFlight\":"; j += String((unsigned)dnsTxInFlight(gDnsTx));
+  j += ",\"oversizedQueries\":"; j += String((unsigned)__atomic_load_n(&gDnsOversizedQueries, __ATOMIC_RELAXED));
   j += ",\"upstreamTimeouts\":"; j += String((unsigned)gDnsTx.timeouts);
   j += ",\"upstreamMismatched\":"; j += String((unsigned)gDnsTx.mismatched);
   j += ",\"upstreamFull\":"; j += String((unsigned)gDnsTx.full);

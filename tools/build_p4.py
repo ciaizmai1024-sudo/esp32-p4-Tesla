@@ -39,7 +39,8 @@ def stage_sketch(live_root: Path, chinese: bool) -> Path:
     }
 
     def ignore(_directory, names):
-        return [name for name in names if name in excluded_roots or name.endswith('.pyc')]
+        return [name for name in names if name in excluded_roots or name.endswith('.pyc')
+                or (name.startswith('P4-CAN_NETWORK_DIAGNOSTICS') and name.endswith('.csv'))]
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(ROOT, destination, ignore=ignore, copy_function=shutil.copy2)
@@ -78,6 +79,8 @@ def main():
 
     # Keep the tracked English embedded dashboard synchronized before staging.
     subprocess.run([sys.executable, str(ROOT / 'tools' / 'build_dashboard.py')],
+                   cwd=ROOT, check=True)
+    subprocess.run([sys.executable, str(ROOT / 'tools' / 'build_cockpit.py')],
                    cwd=ROOT, check=True)
     chinese = not args.english
     sketch = stage_sketch(live_root, chinese)

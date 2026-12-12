@@ -1,4 +1,92 @@
-# P4-CAN Universal v3.38.3 — Unreleased (charge-capture verification)
+# P4-CAN Universal v3.38.22 — Unreleased (AMap vdata script)
+
+- Permit the reported exact `vdata.amap.com` script origin only inside the isolated map frame. No DNS allowlist changes.
+
+## v3.38.21 AMap load-stage diagnostics
+
+- Report SDK download, map creation and Driving plugin stages, plus bounded failed resource hosts without URLs or credentials; no DNS policy changes.
+
+## v3.38.20 current-city default
+
+- Reverse-geocode a current vehicle fix when the city field uses automatic mode. Preserve manual city edits and use a bounded cache and retry interval.
+
+## v3.38.19 fullscreen and CAN GPS preview
+
+- Add a viewport-wide map HUD and browser-side marker interpolation/following. Read raw position and motion from CHASSIS `0x04F`/`0x3D9` approximately once per second without CAN writes.
+- Treat the coordinate system as unverified: default frontend assumption WGS-84, selectable GCJ-02, and a valid current fix as the default route origin. Manual origin remains available.
+
+## v3.38.18 AMap raster and route steps
+
+- Default to the verified AMap raster layer. Promote preview-tested domains and SDK eval only inside the existing opaque map frame.
+- Render returned route steps and offer manual local Mandarin voice preview when supported. No GPS-based navigation or automatic speech.
+
+## v3.38.17 AMap map tiles
+
+- Allow four observed `webrd01`–`webrd04.is.autonavi.com` tile hosts in the isolated map image policy only. Keep script, fetch and DNS policies unchanged.
+
+## v3.38.16 AMap plugin resource
+
+- Allow exact `jsapi-service.amap.com` within the existing map CSP sandbox. Report up to four blocked AMap hostnames without URLs, without changing DNS rules or management isolation.
+
+## v3.38.15 simplified AMap settings
+
+- Replace encrypted vault with AP-scoped plaintext NVS storage for personal testing. Remove the extra passphrase and automatically retrieve settings in Cockpit.
+- Preserve legacy ciphertext on failed writes. Distinguish local access and storage errors.
+
+## v3.38.14 AMap isolated plugin and encrypted settings
+
+- Allow exact `jsapi.amap.com` in the isolated map frame CSP; no DNS rule changes.
+- Optional persistent passphrase-encrypted AMap credentials in NVS, via local AP-only and same-origin POST management. Route preview is independent of CAN/parking state; OEM browser restrictions remain unchanged.
+
+## v3.38.13 retain map when parking telemetry is unavailable
+
+- Map display, loading with saved credentials, and in-flight route results no longer stop on parking signal loss. Destination edits, new route requests and credential changes remain parking-gated.
+
+## v3.38.12 Dashboard Navigation settings
+
+- Add bilingual Navigation settings as a sibling of CAN GPIO. Check parked status before one-time same-tab credential handoff to Cockpit; no firmware storage, CAN writes, or reboot.
+
+## v3.38.11 AMap settings
+
+- Move credentials into Cockpit Settings. Keep them in page memory for same-document navigation, with no network request until explicitly loading the map.
+
+## v3.38.10 AMap form stability
+
+- Keep the same AMap form across temporary parking-data gaps. Preserve draft/focus in memory while the form is read-only; never send requests with unconfirmed parking state.
+
+## v3.38.9 phone hotspot recovery
+
+- Distinguish STA association from IPv4 lease acquisition. Give DHCP its own grace period before requesting asynchronous STA-only recovery.
+- After a stable link loss, try once after ~2 s; retain the regular bounded retry cadence. Log association/IP recovery separately; invalidate DNS context after STA IP loss.
+
+## v3.38.8 AMap parked route preview
+
+- Add explicit session-only AMap JS API 2.0 loader and parked manual city/start/end Driving preview in an opaque-origin sandbox.
+- No real CAN GPS navigation, DNS rule changes, or management origin SDK execution. Real AMap and vehicle browser compatibility are not yet tested.
+
+## v3.38.7 Cockpit passive CAN speed
+
+- Observe standard 0x257 data frames on the three existing RX paths for Cockpit. Expose the selected physical bus, freshness and valid/invalid frame counters.
+- Keep the existing battery decoder and gear source unchanged. No CAN transmission or vehicle feature changes.
+
+## v3.38.6 Cockpit preview
+
+- Add local-only Cockpit, bounded read-only telemetry, parking-gated brick voltages, browser diagnostics, and synthetic navigation/energy demo.
+- No live GPS, external map SDK, or persistent trip tracking in this build. Preserve CAN, network, OTA and management behavior.
+
+## v3.38.5 AP/DNS stability
+
+- Drain oversized DNS datagrams, send the allocated transaction ID, and avoid closing the shared upstream socket while other queries are pending.
+- Rebind DNS after AP restart and invalidate stale upstream contexts. Synchronize Wi-Fi apply intents with the HTTP grace period; preserve AP-only recovery mode.
+- Include driver-reported AP client disconnect reasons in the network event log. No allowlist or vehicle-control changes; hardware not tested.
+
+## v3.38.4 AP address migration
+
+- Move the default AP address/gateway to `100.64.66.1/24`; use the explicit DHCP lease start `100.64.66.2` while retaining the existing DNS responder/forwarding policy.
+- Detect AP/STA subnet overlap; surface it in network diagnostics and keep AP/DNS available while suppressing NAPT. No restart loop or NVS migration is introduced.
+- Existing Wi-Fi/STA/DNS settings and OTA rollback state remain untouched. Hardware validation not run.
+
+## v3.38.3 charge-capture verification
 
 - Buffer battery CSV rows into 4 KiB response chunks and lazily format absent decoded fields to avoid thousands of tiny HTTP writes/temporary allocations during full-ring export.
 - Decode verified 0x3F2 mux 4–11 per-module discharge/charge and AC/DC charge counters; expose fresh module AC/DC values and add them to battery CSV export.

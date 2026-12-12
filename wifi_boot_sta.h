@@ -1,5 +1,6 @@
 #pragma once
 #include "wifi_client_pure.h"
+#include "ap_network_config_pure.h"
 #include "napt_state_pure.h"
 #include "network_events_pure.h"
 #include "network_command_pure.h"
@@ -24,7 +25,14 @@ static constexpr uint32_t WIFI_BOOT_STA_CONNECT_TIMEOUT_MS = 20000;
 static constexpr uint32_t WIFI_BOOT_STA_RETRY_INTERVAL_MS = WIFI_CLIENT_RETRY_INTERVAL_MS;
 static constexpr uint32_t WIFI_BOOT_STA_SERVICE_PERIOD_MS = 500;
 static constexpr uint32_t WIFI_BOOT_STA_AP_RETRY_MS = 5000;
+static constexpr uint32_t WIFI_BOOT_STA_FAST_RETRY_MS = 2000;
+static constexpr uint32_t WIFI_BOOT_STA_STABLE_MS = 60000;
+static constexpr uint32_t WIFI_BOOT_STA_IP_WAIT_MS = 20000;
 static bool wifiBootStaConnected = false;
+static bool wifiBootStaWaitingIp = false;
+static uint32_t wifiBootStaIpWaitSinceMs = 0;
+static uint32_t wifiBootStaConnectedSinceMs = 0;
+static P4SubnetRelation wifiBootStaSubnetStatus = P4_SUBNET_UNKNOWN;
 
 // Defined in web_api.h, where the AP and Hosted state live.
 static bool wifiBootStaHostedReady();
@@ -50,6 +58,8 @@ static void wifiBootStaPublishConfig(const char *ssid, const char *password, boo
   wifiBootStaEnabled = enabled && wifiBootStaSsid[0] != '\0';
   wifiBootStaPolicy = wifiClientInitPure(wifiBootStaEnabled, true);
   wifiBootStaConnected = false;
+  wifiBootStaWaitingIp = false;
+  wifiBootStaConnectedSinceMs = 0;
   wifiBootStaAttemptStartMs = 0;
   wifiBootStaDownSinceMs = millis();
 }
@@ -75,6 +85,8 @@ static void wifiBootStaLoadConfig() {
         snprintf(wifiBootStaPassword, sizeof(wifiBootStaPassword), "%s", storedPass.c_str());
         wifiBootStaEnabled = storedEnabled;
         wifiBootStaPolicy = wifiClientInitPure(storedEnabled, true);
+        wifiBootStaWaitingIp = false;
+        wifiBootStaConnectedSinceMs = 0;
         wifiBootStaDownSinceMs = millis();
         return;
       }
@@ -133,6 +145,7 @@ static bool wifiBootStaConfigured() {
 }
 
 static inline const char *wifiBootStaStateName() {
+  if (wifiBootStaEnabled && wifiBootStaWaitingIp) return "WAIT_IP";
   switch (wifiBootStaPolicy.phase) {
     case WIFI_CLIENT_NO_CREDENTIALS: return wifiBootStaHasCredentials() ? "DISABLED" : "NO_CREDENTIALS";
     case WIFI_CLIENT_DISCONNECTED: return "DISCONNECTED";
@@ -166,6 +179,30 @@ static bool wifiBootStaRequestJoin() {
 static NaptPureState wifiBootStaNapt;
 // NAT follows the SoftAP interface lifetime (see napt_state_pure.h). A failed
 // call keeps the previous state and retries after the AP retry gap.
+static bool wifiBootStaIpv4Ready() {
+  return WiFi.STA.connected() && WiFi.STA.hasIP();
+}
+static P4SubnetRelation wifiBootStaCurrentSubnetRelation() {
+  if(!wifiBootStaIpv4Ready())return P4_SUBNET_UNKNOWN;
+  const IPAddress apIp=WiFi.softAPIP(),apMask=WiFi.softAPSubnetMask();
+  const IPAddress staIp=WiFi.localIP(),staMask=WiFi.subnetMask();
+  const uint8_t ap[4]={apIp[0],apIp[1],apIp[2],apIp[3]};
+  const uint8_t apNetmask[4]={apMask[0],apMask[1],apMask[2],apMask[3]};
+  const uint8_t sta[4]={staIp[0],staIp[1],staIp[2],staIp[3]};
+  const uint8_t staNetmask[4]={staMask[0],staMask[1],staMask[2],staMask[3]};
+  return p4Ipv4SubnetRelationPure(ap,apNetmask,sta,staNetmask);
+}
+static void wifiBootStaObserveSubnetRelation(bool apUp,bool linkUp,uint32_t now) {
+  const P4SubnetRelation next=(apUp&&linkUp)?wifiBootStaCurrentSubnetRelation():P4_SUBNET_UNKNOWN;
+  const P4SubnetRelation old=wifiBootStaSubnetStatus;
+  if(next==old)return;
+  wifiBootStaSubnetStatus=next;
+  if(old==P4_SUBNET_OVERLAP||next==P4_SUBNET_OVERLAP){
+    const bool conflict=next==P4_SUBNET_OVERLAP;
+    netEventRecord(now,NET_EV_STA_AP_SUBNET_CONFLICT,conflict?1:0,(int32_t)next);
+    Serial.printf("[P4-CAN WiFi] AP/STA subnet %s; NAPT %s\n",conflict?"overlap":"conflict cleared",conflict?"disabled":"may resume when disjoint");
+  }
+}
 static void wifiBootStaUpdateNapt(bool want, bool apUp, uint32_t now) {
   naptPureObserveAp(wifiBootStaNapt, apUp);
   if (!naptPureShouldApply(wifiBootStaNapt, want, now, WIFI_BOOT_STA_AP_RETRY_MS)) return;
@@ -185,28 +222,56 @@ static void wifiBootStaUpdateNapt(bool want, bool apUp, uint32_t now) {
 // later service tick, after the HTTP response has had time to leave.
 static NetCommandQueue wifiBootStaCommands;
 static uint32_t wifiBootStaCommandNotBeforeMs = 0;
-[[maybe_unused]] static uint32_t wifiBootStaCommandSeq = 0;  // submitter ids (web_api.h)
+static uint32_t wifiBootStaCommandSeq = 0;
+#ifdef ARDUINO
+static portMUX_TYPE wifiBootStaCommandMux = portMUX_INITIALIZER_UNLOCKED;
+#define WIFI_COMMAND_LOCK() portENTER_CRITICAL(&wifiBootStaCommandMux)
+#define WIFI_COMMAND_UNLOCK() portEXIT_CRITICAL(&wifiBootStaCommandMux)
+#else
+#define WIFI_COMMAND_LOCK() ((void)0)
+#define WIFI_COMMAND_UNLOCK() ((void)0)
+#endif
 static void wifiBootStaApplyCommand(const NetCommand &cmd);  // defined in web_api.h
 // Uplink recovery accounting (P0-09). The STA reconnect gate stays in wifi_client_pure,
 // whose backoff already limits reconnects; this records attempts and outcomes.
 static RecoveryState wifiBootStaRecovery;
 static DhcpWatch wifiBootStaDhcpWatch;
-// Commands share one settle point; a later, shorter request must not shorten it.
-static void wifiBootStaCommandSettle(uint32_t until) {
-  if ((int32_t)(until - wifiBootStaCommandNotBeforeMs) > 0) wifiBootStaCommandNotBeforeMs = until;
+// Publish the command and its HTTP response grace period as one operation.
+static NetCommandResult wifiBootStaQueueCommand(uint8_t type, uint32_t now, uint32_t settleMs) {
+  WIFI_COMMAND_LOCK();
+  const bool empty = wifiBootStaCommands.count == 0;
+  const auto result = netCommandSubmit(wifiBootStaCommands, type, ++wifiBootStaCommandSeq, 0);
+  const uint32_t until = now + settleMs;
+  if ((result == NET_CMD_ACCEPTED || result == NET_CMD_COALESCED) &&
+      (empty || (int32_t)(until - wifiBootStaCommandNotBeforeMs) > 0)) {
+    wifiBootStaCommandNotBeforeMs = until;
+  }
+  WIFI_COMMAND_UNLOCK();
+  return result;
 }
 static void wifiBootStaDrainCommands(uint32_t now) {
-  if ((int32_t)(now - wifiBootStaCommandNotBeforeMs) < 0) return;
-  NetCommand cmd;
-  while (netCommandPop(wifiBootStaCommands, cmd)) wifiBootStaApplyCommand(cmd);
+  for (uint8_t budget = 0; budget < NET_COMMAND_CAPACITY; ++budget) {
+    NetCommand cmd;
+    WIFI_COMMAND_LOCK();
+    const bool ready = wifiBootStaCommands.count &&
+        (int32_t)(now - wifiBootStaCommandNotBeforeMs) >= 0 && netCommandPop(wifiBootStaCommands, cmd);
+    WIFI_COMMAND_UNLOCK();
+    if (!ready) break;
+    wifiBootStaApplyCommand(cmd);
+  }
 }
+#undef WIFI_COMMAND_LOCK
+#undef WIFI_COMMAND_UNLOCK
 
 static void wifiBootStaService() {
   if (!wifiBootStaHostedReady()) return;
+  wifiBootStaDrainCommands(millis());
   const uint32_t now = millis();
-  wifiBootStaDrainCommands(now);
   const bool configured = wifiBootStaConfigured();
-  const bool linkUp = configured && (WiFi.status() == WL_CONNECTED);
+  // Arduino's WL_CONNECTED is driven by queued events; interface bits distinguish
+  // association from an address lease without relying on the event consumer.
+  const bool associated = configured && WiFi.STA.connected();
+  const bool linkUp = associated && WiFi.STA.hasIP();
   wifiBootStaConnected = linkUp;
 
   const bool apUpNow = wifiBootStaApUp();
@@ -228,6 +293,7 @@ static void wifiBootStaService() {
   }
 
   const bool apUpLater = wifiBootStaApUp();
+  wifiBootStaObserveSubnetRelation(apUpLater,linkUp,now);
   // L2 (DHCP only): the AP is up but its DHCP server stopped. Restart DHCP; the AP stays up.
   const bool dhcpStopped = apUpNow && wifiBootStaDhcpStopped();
   if (dhcpWatchFault(wifiBootStaDhcpWatch, apUpNow, dhcpStopped)) {
@@ -239,27 +305,60 @@ static void wifiBootStaService() {
   }
   if (apUpNow && !dhcpStopped) recoveryReportOutcome(wifiBootStaRecovery, RECOVERY_FAULT_DHCP, true, now);
 
-  wifiBootStaUpdateNapt(linkUp && apUpLater, apUpLater, now);
+  const bool subnetsDisjoint=wifiBootStaSubnetStatus==P4_SUBNET_DISJOINT;
+  wifiBootStaUpdateNapt(linkUp&&apUpLater&&subnetsDisjoint,apUpLater,now);
   if (!configured) return;
-  if (wifiClientSyncLinkPure(wifiBootStaPolicy, linkUp, now)) {
-    wifiBootStaDownSinceMs = now;
-    wifiClientSchedulePeriodicRetryPure(wifiBootStaPolicy,now,now,WIFI_BOOT_STA_RETRY_INTERVAL_MS);
-  }
   if (linkUp) {
+    if (wifiBootStaWaitingIp || wifiBootStaPolicy.phase != WIFI_CLIENT_CONNECTED)
+      wifiBootStaConnectedSinceMs = now;
+    wifiBootStaWaitingIp = false;
+    (void)wifiClientSyncLinkPure(wifiBootStaPolicy, true, now);
     recoveryReportOutcome(wifiBootStaRecovery, RECOVERY_FAULT_STA, true, now);
     return;
   }
+  if (associated) {
+    // An AP association without an IPv4 lease is not a join failure. Handing
+    // it to WiFi.begin() would disconnect the healthy L2 link and restart DHCP.
+    if (!wifiBootStaWaitingIp) {
+      wifiBootStaWaitingIp = true;
+      wifiBootStaIpWaitSinceMs = now;
+      netEventRecord(now, NET_EV_STA_WAIT_IP);
+    }
+    if (!wifiClientAttemptExpiredPure(wifiBootStaIpWaitSinceMs, now, WIFI_BOOT_STA_IP_WAIT_MS)) return;
+    if (wifiBootStaIpv4Ready()) return; // lease arrived while servicing AP/NAPT
+    const bool accepted = WiFi.disconnectAsync(false);
+    wifiBootStaIpWaitSinceMs = now;
+    netEventRecord(now, NET_EV_STA_IP_TIMEOUT, accepted ? 1 : 0);
+    if (accepted) {
+      if (wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTED) (void)wifiClientOnLostPure(wifiBootStaPolicy, now);
+      else (void)wifiClientOnFailedPure(wifiBootStaPolicy, now);
+      wifiClientSchedulePeriodicRetryPure(wifiBootStaPolicy, now, now, WIFI_BOOT_STA_RETRY_INTERVAL_MS);
+      wifiBootStaDownSinceMs = now;
+    }
+    return;
+  }
+  const bool fromIpWait = wifiBootStaWaitingIp;
+  wifiBootStaWaitingIp = false;
+  if (wifiClientSyncLinkPure(wifiBootStaPolicy, false, now)) {
+    wifiBootStaDownSinceMs = now;
+    const bool wasStable = !fromIpWait &&
+        (uint32_t)(now - wifiBootStaConnectedSinceMs) >= WIFI_BOOT_STA_STABLE_MS;
+    const uint32_t gap = wasStable ? WIFI_BOOT_STA_FAST_RETRY_MS : WIFI_BOOT_STA_RETRY_INTERVAL_MS;
+    wifiClientSchedulePeriodicRetryPure(wifiBootStaPolicy, now, now, gap);
+    netEventRecord(now, NET_EV_STA_RETRY_SCHEDULED, (int32_t)gap);
+  }
 
   if (wifiBootStaPolicy.phase == WIFI_CLIENT_CONNECTING &&
-      wifiClientAttemptExpiredPure(wifiBootStaAttemptStartMs, now, WIFI_CLIENT_CONNECT_TIMEOUT_MS)) {
+      wifiClientAttemptExpiredPure(wifiBootStaAttemptStartMs, now, WIFI_BOOT_STA_CONNECT_TIMEOUT_MS)) {
+    if (WiFi.STA.connected()) return; // association may have just completed
     const uint32_t attemptStartMs=wifiBootStaAttemptStartMs;
-    WiFi.disconnect(false);
+    WiFi.disconnectAsync(false);
     wifiClientOnFailedPure(wifiBootStaPolicy, now);
     wifiClientSchedulePeriodicRetryPure(wifiBootStaPolicy,now,attemptStartMs,WIFI_BOOT_STA_RETRY_INTERVAL_MS);
     netEventRecord(now, NET_EV_STA_JOIN_TIMEOUT);
-    Serial.printf("[P4-CAN WiFi] STA reconnect to %s timed out\n", wifiBootStaSsid);
+    Serial.println("[P4-CAN WiFi] STA association timed out");
   }
-  if (wifiClientBeginAttemptPure(wifiBootStaPolicy, now, false)) {
+  if (!WiFi.STA.connected() && wifiClientBeginAttemptPure(wifiBootStaPolicy, now, false)) {
     recoveryRecordAttempt(wifiBootStaRecovery, RECOVERY_FAULT_STA, now);
     wifiBootStaBeginJoin(now);
   }

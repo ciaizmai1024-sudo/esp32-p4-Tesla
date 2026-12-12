@@ -378,6 +378,7 @@ static void p4CanDrainExtra() {
     const uint32_t batteryFrameMs=(uint32_t)millis();
     preheatRuntimeIngestPhysical(frame.bus, frame.can_id, frame.can_dlc, frame.data);
     batteryMonitorIngest(frame.bus,(uint16_t)frame.can_id,frame.can_dlc,frame.data,batteryFrameMs);
+    cockpitCanObserveRx(frame.bus,frame.can_id,frame.can_dlc,frame.data,batteryFrameMs);
     const uint32_t fsdEpoch=canTxEpochSnapshot(), fsdMs=(uint32_t)millis();
     lightingObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     fsdSettingsObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
@@ -518,6 +519,7 @@ static void canTaskNativeA(void* arg) {
       if ((rxf.can_id & 0xc0000000UL) == 0) {
         preheatRuntimeIngestPhysical(rxf.bus, rxf.can_id, rxf.can_dlc, rxf.data);
         batteryMonitorIngest(rxf.bus,(uint16_t)rxf.can_id,rxf.can_dlc,rxf.data,frameNow);
+        cockpitCanObserveRx(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,prefetchedRxMs[bi]);
       }
       if((rxf.can_id&0xc0000000UL)==0){
         lightingObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
@@ -743,6 +745,7 @@ static void canTaskTwai(void* arg) {
       if (!f.extd && !f.rtr) {
         preheatRuntimeIngestPhysical(p4CanBusB(), f.identifier, f.data_length_code, f.data);
         batteryMonitorIngest(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,frameNow);
+        cockpitCanObserveRx(p4CanBusB(),f.identifier,f.data_length_code,f.data,frameNow);
       }
       // Only standard 11-bit DATA frames may reach Tesla decoders or TX paths.
       if (!canUsbPassive() && !f.extd && !f.rtr && f.data_length_code <= 8 && f.identifier <= 0x7ff) {

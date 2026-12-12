@@ -4,3 +4,5 @@ p4live/build/
 p4live/out/
 .DS_Store
 can_capture/
+*.csv
+__pycache__/

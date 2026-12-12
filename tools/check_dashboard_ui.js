@@ -10,7 +10,7 @@ const nag={enabled:false,mode:7,method:0,torque:[],hoRatePct:50,burstMs:100,paus
 const ble={bluetoothEnabled:true,bleInitialized:true,autoEnabled:true,scanning:false,connectedCount:0,pairedCount:0,devices:[],cryptoSelfTestChecked:true,cryptoSelfTestOk:true};
 const r79={mode:1,mode1TxWaitMode:1,mode1ReinjectEnabled:true,mode1DelayMs:150,mode2DelayMs:150};
 const traffic={};for(let n=1;n<=3;n++)Object.assign(traffic,{['can'+n+'State']:1,['can'+n+'Ready']:true,['can'+n+'TrafficSeen']:true,['can'+n+'TrafficOnline']:true,['can'+n+'TrafficAgeMs']:12});
-const stats={fwVersion:path.basename(root).replace('P4-CAN-Universal-',''),uptimeS:3600,stackCanA:3000,stackCanB:3100,stackCanSup:2900,stackWeb:8000,stackS3xy:5000,internalRamFreeBytes:300000,internalRamMinFreeBytes:280000,internalRamLargestBlockBytes:200000,psramFreeBytes:30000000,psramTotalBytes:33554432,psramMinFreeBytes:29000000,psramLargestBlockBytes:28000000,networkState:'READY',hostedHostVersion:'2.6.1',hostedC6Version:'2.6.0',wifiStarted:true,apStarted:true,apIp:'192.168.4.1',apClients:1,canHardReinit:0,canHardReinitFail:0,canLastHardDiagReasonName:'NONE',...ble};
+const stats={fwVersion:path.basename(root).replace('P4-CAN-Universal-',''),uptimeS:3600,stackCanA:3000,stackCanB:3100,stackCanSup:2900,stackWeb:8000,stackS3xy:5000,internalRamFreeBytes:300000,internalRamMinFreeBytes:280000,internalRamLargestBlockBytes:200000,psramFreeBytes:30000000,psramTotalBytes:33554432,psramMinFreeBytes:29000000,psramLargestBlockBytes:28000000,networkState:'READY',hostedHostVersion:'2.6.1',hostedC6Version:'2.6.0',wifiStarted:true,apStarted:true,apIp:'100.64.66.1',apClients:1,canHardReinit:0,canHardReinitFail:0,canLastHardDiagReasonName:'NONE',...ble};
 for(let n=1;n<=3;n++)Object.assign(stats,{['can'+n+'State']:1,['can'+n+'Ready']:true,['can'+n+'StatusSeen']:true,['can'+n+'StatusAgeMs']:50,['can'+n+'Controller']:n-1,['can'+n+'TxPin']:[20,50,26][n-1],['can'+n+'RxPin']:[21,49,27][n-1],['can'+n+'Bitrate']:500000,['can'+n+'Mode']:'NORMAL',['can'+n+'InitResult']:'ESP_OK',['can'+n+'RxCount']:n*100,['can'+n+'RxPolls']:n*200,['can'+n+'RxResult']:'ESP_ERR_TIMEOUT',['can'+n+'Tec']:0,['can'+n+'Rec']:0,['can'+n+'RxQueued']:n,['can'+n+'TxQueued']:0,['can'+n+'TxAccepted']:10*n,['can'+n+'TxRejected']:n,['can'+n+'BusErrors']:n,['can'+n+'ArbLost']:0,['can'+n+'DriverTxFailed']:0,['can'+n+'RxMissed']:0,['can'+n+'RxOverrun']:0,['can'+n+'BusOffCount']:0,['can'+n+'Recoveries']:0,['can'+n+'RecoveryFailures']:0});
 // Match the production section serializer: unrelated measurements must not be
 // available to accidentally hide a broad request or stale-response render.
@@ -91,7 +91,7 @@ await page.route('**/*',async route=>{
    }
   }
   else if(p==='/api/s3xy/stats')data=ble;
-  else if(p==='/api/wifi/status')data={ssid:'P4-CAN',ip:'192.168.4.1',passwordIsDefault:false};
+  else if(p==='/api/wifi/status')data={ssid:'P4-CAN',ip:'100.64.66.1',passwordIsDefault:false};
   else if(p==='/api/r79/stats'||p==='/api/r79/update')data=r79;
   else if(p==='/api/r79/ap-control/stats'||p==='/api/r79/ap-control/update'){if(route.request().method()==='POST')apControl={...apControl,enabled:u.searchParams.get('enabled')==='1',mode:Number(u.searchParams.get('mode')),delaySeconds:Number(u.searchParams.get('delaySeconds'))};data=apControl;}
   else if(p==='/api/r79/timing/start')timing={...timing,session:1,active:true,count:8,elapsedMs:1000,driverErrorLost:3,driverSnapshotFailures:2,driverSequenceSaturated:true,driverImportPending:true};

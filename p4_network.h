@@ -1,6 +1,7 @@
 #pragma once
 #include "pin_config.h"
 #include "network_events_pure.h"
+#include "ap_network_config_pure.h"
 
 #ifdef ARDUINO
 #define P4_NET_NOW_MS() ((uint32_t)millis())
@@ -28,6 +29,7 @@ static uint32_t p4NetworkSlaveVersion[3] = {};
 static volatile uint32_t p4NetworkApStopEvents = 0;
 static volatile uint32_t p4NetworkApClientDisconnectEvents = 0;
 static volatile uint32_t p4NetworkStaDisconnectEvents = 0;
+[[maybe_unused]] static uint32_t p4NetworkStaIpLossEvents = 0;
 #ifdef ARDUINO
 static bool p4NetworkWifiEventRegistered = false;
 
@@ -42,10 +44,13 @@ static void p4NetworkWifiEvent(arduino_event_id_t event, arduino_event_info_t in
     netEventRecord(P4_NET_NOW_MS(), NET_EV_CLIENT_JOIN);
   } else if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) {
     __atomic_add_fetch(&p4NetworkApClientDisconnectEvents, 1u, __ATOMIC_RELAXED);
-    netEventRecord(P4_NET_NOW_MS(), NET_EV_CLIENT_LEAVE);
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_CLIENT_LEAVE, info.wifi_ap_stadisconnected.reason);
   } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
     __atomic_add_fetch(&p4NetworkStaDisconnectEvents, 1u, __ATOMIC_RELAXED);
     netEventRecord(P4_NET_NOW_MS(), NET_EV_STA_DOWN, (int32_t)info.wifi_sta_disconnected.reason);
+  } else if (event == ARDUINO_EVENT_WIFI_STA_LOST_IP) {
+    __atomic_add_fetch(&p4NetworkStaIpLossEvents, 1u, __ATOMIC_RELAXED);
+    netEventRecord(P4_NET_NOW_MS(), NET_EV_STA_IP_LOST);
   } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
     netEventRecord(P4_NET_NOW_MS(), NET_EV_STA_UP);
   }
@@ -94,9 +99,24 @@ static bool p4NetworkBeginWifi() {
   return true;
 }
 
+static inline IPAddress p4NetworkApAddress() {
+  return IPAddress(P4_AP_IPV4[0],P4_AP_IPV4[1],P4_AP_IPV4[2],P4_AP_IPV4[3]);
+}
+static inline bool p4NetworkApAddressMatches(const IPAddress &ip) {
+  return ip[0]==P4_AP_IPV4[0]&&ip[1]==P4_AP_IPV4[1]&&ip[2]==P4_AP_IPV4[2]&&ip[3]==P4_AP_IPV4[3];
+}
+static inline bool p4NetworkApGatewayMatches(const IPAddress &ip) {
+  return ip[0]==P4_AP_GATEWAY_IPV4[0]&&ip[1]==P4_AP_GATEWAY_IPV4[1]&&ip[2]==P4_AP_GATEWAY_IPV4[2]&&ip[3]==P4_AP_GATEWAY_IPV4[3];
+}
+static inline bool p4NetworkApNetmaskMatches(const IPAddress &ip) {
+  return ip[0]==P4_AP_NETMASK_IPV4[0]&&ip[1]==P4_AP_NETMASK_IPV4[1]&&ip[2]==P4_AP_NETMASK_IPV4[2]&&ip[3]==P4_AP_NETMASK_IPV4[3];
+}
 static bool p4NetworkStartAp(const char *ssid, const char *password) {
   if (!p4NetworkBeginWifi()) return false;
-  if (!WiFi.softAPConfig(IPAddress(192,168,4,1), IPAddress(192,168,4,1), IPAddress(255,255,255,0))) {
+  if (!WiFi.softAPConfig(p4NetworkApAddress(),
+                         IPAddress(P4_AP_GATEWAY_IPV4[0],P4_AP_GATEWAY_IPV4[1],P4_AP_GATEWAY_IPV4[2],P4_AP_GATEWAY_IPV4[3]),
+                         IPAddress(P4_AP_NETMASK_IPV4[0],P4_AP_NETMASK_IPV4[1],P4_AP_NETMASK_IPV4[2],P4_AP_NETMASK_IPV4[3]),
+                         IPAddress(P4_AP_DHCP_LEASE_START_IPV4[0],P4_AP_DHCP_LEASE_START_IPV4[1],P4_AP_DHCP_LEASE_START_IPV4[2],P4_AP_DHCP_LEASE_START_IPV4[3]))) {
     p4NetworkPhase = P4_NET_ADDRESS_FAILED;
     netEventRecord(P4_NET_NOW_MS(), NET_EV_AP_FAIL, (int32_t)p4NetworkPhase);
     return false;

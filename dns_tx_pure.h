@@ -73,6 +73,12 @@ static inline int dnsTxAllocate(DnsTxTable &t, uint32_t clientAddr, uint16_t cli
   return slot;
 }
 
+// Encode the allocated ID, not the original (possibly colliding) candidate.
+static inline void dnsTxWriteWireId(const DnsTxEntry &e, uint8_t *wire) {
+  wire[0] = (uint8_t)(e.txid >> 8);
+  wire[1] = (uint8_t)e.txid;
+}
+
 // Finds the entry for a reply. Returns the slot, or -1 when no entry matches the
 // ID and question. An ID match with a different question is counted as mismatched.
 static inline int dnsTxFindReply(DnsTxTable &t, uint16_t txid, const char *qname, uint16_t qtype) {

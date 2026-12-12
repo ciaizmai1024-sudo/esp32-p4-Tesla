@@ -1,4 +1,4 @@
-# v3.36.0 网络诊断
+# 网络诊断（AP 地址迁移后）
 
 ## 安全与观测范围
 
@@ -7,7 +7,8 @@
 - 不自动访问 Apple 服务。`login`、`browse`、`play` 阶段由用户手动标记；事件时间为设备 uptime 毫秒，不是墙上时钟。
 - 当前管理 HTTP 没有认证；任何能连入 AP 的客户端都可能读取诊断 API。日志包含客户端 IP 与域名，勿在不可信网络或涉及他人隐私的环境中采集。
 - TCP/UDP 443 流量观测为 `unsupported`。当前 ESP-Hosted NAPT 没有逐流 API；不启用 C6 promiscuous/sniffer，避免干扰共享射频。
-- AP IP 与 DHCP 网关来自 AP `esp_netif`；AP 提供的 DNS responder 地址显示为 AP IP:53。固件没有配置 AP DHCP DNS，因此 UI 明确显示 `manual/unknown`。STA DNS 地址和网关来自 STA `esp_netif`，STA 未连接时可能为空/0.0.0.0。
+- 当前默认 AP IP/网关为 `100.64.66.1/24`；地址、网关、掩码和 DHCP lease 起止范围由 AP `esp_netif`/固定配置快照显示。AP 提供的 DNS responder 地址显示为 AP IP:53。固件没有配置 AP DHCP DNS，因此 UI 明确显示 `manual/unknown`。STA DNS 地址和网关来自 STA `esp_netif`，STA 未连接时可能为空/0.0.0.0。
+- AP 与已连接 STA 子网重叠时，诊断显示 `AP_STA_SUBNET_OVERLAP_NAPT_DISABLED`；AP、STA 保持运行，NAPT 暂停，不以重启解决路由冲突。STA 子网不重叠后网络管理任务恢复 NAPT。
 
 ## 诊断步骤
 

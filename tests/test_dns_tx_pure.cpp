@@ -45,7 +45,10 @@ static void testConcurrentSameName() {
   const int b = dnsTxAllocate(t, 2, 2000, 7, "maps.example.org", 1, 500, 100);
   assert(a >= 0 && b >= 0 && a != b);
   assert(t.e[a].txid != t.e[b].txid);   // colliding candidate was advanced
-  assert(dnsTxFindReply(t, t.e[b].txid, "maps.example.org", 1) == b);
+  uint8_t wire[2] = {};
+  dnsTxWriteWireId(t.e[b], wire);
+  const uint16_t encoded = (uint16_t)((wire[0] << 8) | wire[1]);
+  assert(encoded != 500 && dnsTxFindReply(t, encoded, "maps.example.org", 1) == b);
   assert(t.e[b].clientAddr == 2 && t.e[b].clientPort == 2000);
 }
 

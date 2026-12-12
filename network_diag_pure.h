@@ -16,7 +16,8 @@ enum NetworkDiagEventType : uint8_t { NETWORK_DIAG_DNS = 1, NETWORK_DIAG_PHASE =
 enum NetworkDiagOutcome : uint8_t {
   NETWORK_DIAG_PENDING = 0, NETWORK_DIAG_BLOCKED, NETWORK_DIAG_POLICY_FAIL,
   NETWORK_DIAG_CACHE, NETWORK_DIAG_UPSTREAM, NETWORK_DIAG_UPSTREAM_RCODE,
-  NETWORK_DIAG_TIMEOUT, NETWORK_DIAG_NO_UPSTREAM, NETWORK_DIAG_SEND_FAIL
+  NETWORK_DIAG_TIMEOUT, NETWORK_DIAG_NO_UPSTREAM, NETWORK_DIAG_SEND_FAIL,
+  NETWORK_DIAG_CONTEXT_CHANGED
 };
 enum NetworkDiagPhase : uint8_t {
   NETWORK_DIAG_PHASE_IDLE = 0, NETWORK_DIAG_PHASE_LOGIN,
@@ -55,6 +56,7 @@ static inline const char *networkDiagOutcomeText(uint8_t o) {
     case NETWORK_DIAG_TIMEOUT: return "timeout";
     case NETWORK_DIAG_NO_UPSTREAM: return "no-upstream";
     case NETWORK_DIAG_SEND_FAIL: return "send-fail";
+    case NETWORK_DIAG_CONTEXT_CHANGED: return "context-changed";
     default: return "pending";
   }
 }

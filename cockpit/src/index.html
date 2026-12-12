@@ -1,0 +1,8 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>P4-CAN Cockpit</title>
+<style>/* COCKPIT_STYLE */</style>
+<header><strong>P4-CAN <span>COCKPIT</span></strong><output id="status" role="status">OFFLINE</output></header>
+<nav aria-label="座舱"><a href="#/drive">仪表</a><a href="#/map">巡航</a><a href="#/navigation">导航</a><a href="#/battery">电池</a><a href="#/energy">能耗</a><a href="#/trips">行程</a><a href="#/settings">设置</a><a href="#/browser-test">浏览器</a><a id="demo-link" href="/cockpit/demo">演示</a></nav>
+<main><section class="card cluster" aria-label="仪表"><div><small>车速</small><div id="speed">—</div><small id="units">km/h</small></div><div id="gear" aria-label="挡位">—</div><div class="metric"><span>SOC</span><strong id="soc">—</strong></div><div class="metric"><span>电池功率（BMS 符号）</span><strong id="power">—</strong></div><small id="signal">等待数据</small></section>
+<section class="card" id="detail" hidden><h1 id="title"></h1><p id="message"></p><div id="actions"></div><canvas id="chart" width="960" height="380" hidden aria-label="路线或砖组电压图"></canvas><pre id="report" hidden></pre></section></main>
+<footer>辅助显示，不替代原车仪表、安全告警或专业导航。遵循车机浏览器原有限制。</footer>
+<script>/* COCKPIT_CORE */</script><script>/* COCKPIT_PANEL */</script><script>/* COCKPIT_APP */</script></html>

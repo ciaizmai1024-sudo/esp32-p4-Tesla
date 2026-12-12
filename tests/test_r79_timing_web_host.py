@@ -352,7 +352,7 @@ static bool p4NetworkPinsReady=false,p4NetworkWifiStarted=false,p4NetworkApStart
 static uint32_t p4NetworkHostVersion[3]={},p4NetworkSlaveVersion[3]={};
 const char* p4NetworkPhaseName(){return p4NetworkApStarted?"READY":"NOT_STARTED";}
 static int ipCalls=0,clientCalls=0;
-struct IP{String toString(){return "192.168.4.1";}};
+struct IP{String toString(){return "100.64.66.1";}};
 struct {int getMode(){return 2;}IP softAPIP(){++ipCalls;return {};}int softAPgetStationNum(){++clientCalls;return 3;}}WiFi;
 '''
 WIRELESS_MAIN=r'''
@@ -366,7 +366,7 @@ int main(){
  s.clear();JsonWriterArduino ready(s);systemWirelessWriteStatus(ready);ready.finish();
  assert(s.find("\"hostedHostVersion\":\"2.6.1\"")!=std::string::npos);
  assert(s.find("\"hostedC6Version\":\"2.6.0\"")!=std::string::npos);
- assert(s.find("\"apClients\":3")!=std::string::npos&&s.find("192.168.4.1")!=std::string::npos&&ipCalls==1&&clientCalls==1);
+ assert(s.find("\"apClients\":3")!=std::string::npos&&s.find("100.64.66.1")!=std::string::npos&&ipCalls==1&&clientCalls==1);
  assert(s.find("c6Free")==std::string::npos&&s.find("c6Cpu")==std::string::npos);
  puts("PASS: actual wireless versions/AP metrics and unsupported omission without invented C6 RAM/CPU");
 }
